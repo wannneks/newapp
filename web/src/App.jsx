@@ -6,6 +6,7 @@ const TABS = [
   { id: 'tasks', label: 'Задания' },
   { id: 'rates', label: 'Курсы' },
   { id: 'shop', label: 'Магазин' },
+  { id: 'webinars', label: 'Вебинары' },
   { id: 'season', label: 'Сезон' },
 ];
 
@@ -206,6 +207,26 @@ export default function App() {
             </div>
           ))}
           <div className="note">Покупки проходят через Telegram Stars. Искры нельзя купить — только заработать.</div>
+        </div>
+      )}
+
+      {tab === 'webinars' && (
+        <div className="list">
+          {state.webinars.length === 0 && (
+            <div className="card"><div className="sub">Закрытых вебинаров пока нет.</div></div>
+          )}
+          {state.webinars.map((w) => (
+            <div className="card" key={w.id}>
+              <div className="title">{w.title}</div>
+              {w.starts_at && <div className="sub">🗓 {w.starts_at}</div>}
+              {w.description && <div className="sub">{w.description}</div>}
+              {w.owned
+                ? (w.link
+                  ? <button disabled={busy} onClick={() => tg.openTelegramLink(w.link)}>Открыть вебинар</button>
+                  : <div className="sub">Доступ открыт — ссылка появится позже.</div>)
+                : <button disabled={busy} onClick={() => buy(`webinar:${w.id}`)}>Купить доступ · {w.price} ⭐</button>}
+            </div>
+          ))}
         </div>
       )}
 

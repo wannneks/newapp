@@ -39,9 +39,10 @@ body {
 
 .badge { margin-top: 10px; font-size: 12px; color: var(--accent); }
 
-.tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+.tabs { display: flex; gap: 8px; margin-bottom: 12px; overflow-x: auto; scrollbar-width: none; }
+.tabs::-webkit-scrollbar { display: none; }
 .tab {
-  flex: 1; padding: 10px 0; border: 0; border-radius: 12px; cursor: pointer;
+  flex: 0 0 auto; padding: 10px 14px; border: 0; border-radius: 12px; cursor: pointer;
   background: var(--card); color: var(--hint); font-size: 14px; font-weight: 600;
 }
 .tab.active { background: var(--accent); color: var(--accent-text); }

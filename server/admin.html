@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Админка — Искры</title>
+<style>
+  body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;max-width:640px;margin:0 auto;padding:16px;background:#111;color:#eee}
+  input,textarea{width:100%;box-sizing:border-box;margin:4px 0 10px;padding:8px;background:#222;color:#eee;border:1px solid #444;border-radius:8px;font:inherit}
+  button{padding:8px 12px;border:0;border-radius:8px;background:#2ea6ff;color:#fff;font-weight:600;cursor:pointer;margin-right:6px;font:inherit}
+  .card{background:#1a1d24;border-radius:12px;padding:10px;margin:8px 0}
+  label{font-size:13px;color:#99a}
+  h1{font-size:20px}
+  h2{font-size:16px;margin:16px 0 6px}
+</style>
+</head>
+<body>
+<h1>Вебинары — админка</h1>
+<div id="login">
+  <label>Пароль админки</label>
+  <input id="key" type="password" placeholder="ADMIN_KEY">
+  <button onclick="login()">Войти</button>
+</div>
+<div id="app" hidden>
+  <h2>Создать / изменить вебинар</h2>
+  <form id="form" onsubmit="save(event)">
+    <input type="hidden" name="id">
+    <label>Название</label><input name="title" required>
+    <label>Описание</label><textarea name="description" rows="3"></textarea>
+    <label>Дата и время</label><input name="starts_at" placeholder="Например: 20 декабря, 19:00">
+    <label>Ссылка для участников (видна только купившим)</label><input name="link" placeholder="https://...">
+    <label>Цена, ⭐</label><input name="price" type="number" min="1" value="100">
+    <button type="submit">Сохранить</button>
+    <button type="button" onclick="resetForm()" style="background:#555">Очистить</button>
+  </form>
+  <h2>Список</h2>
+  <div id="list"></div>
+  <p><button onclick="logout()" style="background:#555">Выйти</button></p>
+</div>
+<script>
+let items = [];
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+async function call(path, body) {
+  const r = await fetch(path, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'content-type': 'application/json', 'x-admin-key': localStorage.getItem('adminKey') || '' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+  return d;
+}
+function login() { localStorage.setItem('adminKey', document.getElementById('key').value.trim()); show(); }
+function logout() { localStorage.removeItem('adminKey'); location.reload(); }
+async function show() {
+  if (!localStorage.getItem('adminKey')) return;
+  try {
+    const d = await call('/api/admin/webinars');
+    items = d.webinars || [];
+    document.getElementById('login').hidden = true;
+    document.getElementById('app').hidden = false;
+    document.getElementById('list').innerHTML = items.map((w) => `
+      <div class="card">
+        <b>${esc(w.title)}</b> <span style="color:#99a">· ${w.price} ⭐ · id ${w.id}</span>
+        <div style="font-size:13px;color:#99a">${esc(w.starts_at)}</div>
+        <div style="font-size:13px">${esc(w.description)}</div>
+        <div style="font-size:12px;color:#99a;word-break:break-all">${esc(w.link)}</div>
+        <div style="margin-top:6px">
+          <button onclick="edit(${w.id})">Изменить</button>
+          <button onclick="del(${w.id})" style="background:#b33">Удалить</button>
+        </div>
+      </div>`).join('') || '<p>Пока пусто.</p>';
+  } catch (e) {
+    alert('Ошибка: ' + e.message);
+  }
+}
+function edit(id) {
+  const w = items.find((x) => x.id === id);
+  if (!w) return;
+  const f = document.getElementById('form');
+  ['id', 'title', 'description', 'starts_at', 'link', 'price'].forEach((k) => { f.elements[k].value = w[k] == null ? '' : w[k]; });
+  f.scrollIntoView();
+}
+function resetForm() {
+  const f = document.getElementById('form');
+  f.reset();
+  f.elements.id.value = '';
+}
+async function save(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  try {
+    await call('/api/admin/webinars/save', {
+      id: f.get('id') || undefined,
+      title: f.get('title'),
+      description: f.get('description'),
+      starts_at: f.get('starts_at'),
+      link: f.get('link'),
+      price: Number(f.get('price')),
+    });
+    resetForm();
+    await show();
+  } catch (err) {
+    alert('Ошибка: ' + err.message);
+  }
+}
+async function del(id) {
+  if (!confirm('Удалить вебинар?')) return;
+  try { await call('/api/admin/webinars/delete', { id }); await show(); }
+  catch (err) { alert('Ошибка: ' + err.message); }
+}
+show();
+</script>
+</body>
+</html>

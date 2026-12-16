@@ -8,12 +8,17 @@ import { fileURLToPath } from 'node:url';
 try { process.loadEnvFile('.env'); } catch { /* .env may be absent */ }
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const ADMIN_HTML = (() => {
+  try { return fs.readFileSync(path.join(ROOT, 'admin.html'), 'utf8'); }
+  catch { return '<h1>admin.html missing</h1>'; }
+})();
 const BOT_TOKEN = process.env.BOT_TOKEN || '';
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || '';
 const BOT_USERNAME = process.env.BOT_USERNAME || '';
 const APP_NAME = process.env.APP_NAME || 'app';
 const WEBAPP_URL = process.env.WEBAPP_URL || '';
 const MOCK_PAYMENTS = process.env.MOCK_PAYMENTS === '1';
+const ADMIN_KEY = process.env.ADMIN_KEY || '';
 const DEV_AUTH = process.env.DEV_AUTH === '1';
 const PORT = Number(process.env.PORT || 8080);
 const OFF = Number(process.env.TZ_OFFSET_HOURS ?? 3) * 3600_000;
@@ -66,6 +71,22 @@ CREATE TABLE IF NOT EXISTS referrals (
   inviter INTEGER NOT NULL,
   rewarded INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS webinars (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  starts_at TEXT NOT NULL DEFAULT '',
+  link TEXT NOT NULL DEFAULT '',
+  price INTEGER NOT NULL DEFAULT 100,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS webinar_access (
+  user_id INTEGER NOT NULL,
+  webinar_id INTEGER NOT NULL,
+  paid_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, webinar_id)
 );
 `);
 
@@ -209,6 +230,17 @@ function stateFor(user, day) {
       pending,
       assets: REDEEM_ASSETS,
     },
+    webinars: db.prepare(`SELECT w.id, w.title, w.description, w.starts_at, w.price, w.link,
+        (SELECT 1 FROM webinar_access a WHERE a.user_id = ? AND a.webinar_id = w.id) AS owned
+      FROM webinars w WHERE w.active = 1 ORDER BY w.id DESC`).all(user.id).map((w) => ({
+      id: w.id,
+      title: w.title,
+      description: w.description,
+      starts_at: w.starts_at,
+      price: w.price,
+      owned: !!w.owned,
+      link: w.owned ? w.link : undefined,
+    })),
     referral: {
       count: db.prepare('SELECT COUNT(*) AS n FROM referrals WHERE inviter = ?').get(user.id).n,
       link: BOT_USERNAME ? `https://t.me/${BOT_USERNAME}?start=ref_${user.id}` : '',
@@ -302,7 +334,12 @@ async function actionHandler(req, res) {
 
 async function invoiceHandler(req, res) {
   const body = await readBody(req);
-  const item = SHOP[String(body.item || '')];
+  const requested = String(body.item || '');
+  let item = SHOP[requested];
+  if (!item && requested.startsWith('webinar:')) {
+    const w = db.prepare('SELECT * FROM webinars WHERE id=? AND active=1').get(Number(requested.slice(8)));
+    if (w) item = { id: requested, title: w.title, desc: w.description || 'Доступ к закрытому вебинару', price: w.price };
+  }
   if (!item) return json(res, 400, { error: 'unknown_item' });
   console.log('[invoice]', item.id, 'mock=' + MOCK_PAYMENTS);
   if (!BOT_TOKEN) return json(res, 503, { error: 'bot_not_configured' });
@@ -527,6 +564,9 @@ function grantItem(userId, itemId) {
   } else if (itemId === 'boost') {
     db.prepare('UPDATE users SET boost_until = MAX(boost_until, ?) + ? WHERE id=?')
       .run(Date.now(), 86400_000, userId);
+  } else if (itemId.startsWith('webinar:')) {
+    db.prepare('INSERT OR IGNORE INTO webinar_access(user_id, webinar_id, paid_at) VALUES(?,?,?)')
+      .run(userId, Number(itemId.slice(8)), Date.now());
   }
 }
 
@@ -565,6 +605,40 @@ function readBody(req, limit = 100_000) {
   });
 }
 
+async function adminApi(req, res, url) {
+  const list = () => db.prepare('SELECT * FROM webinars ORDER BY id DESC').all();
+  if (url.pathname === '/api/admin/webinars' && req.method === 'GET') {
+    return json(res, 200, { webinars: list() });
+  }
+  if (url.pathname === '/api/admin/webinars/save' && req.method === 'POST') {
+    const b = await readBody(req);
+    const title = String(b.title || '').trim();
+    if (!title) return json(res, 400, { error: 'title_required' });
+    const vals = [
+      title,
+      String(b.description || ''),
+      String(b.starts_at || ''),
+      String(b.link || ''),
+      Math.max(1, Number(b.price) || 100),
+      b.active === 0 || b.active === false ? 0 : 1,
+    ];
+    if (b.id) {
+      db.prepare('UPDATE webinars SET title=?, description=?, starts_at=?, link=?, price=?, active=? WHERE id=?')
+        .run(...vals, Number(b.id));
+    } else {
+      db.prepare('INSERT INTO webinars(title, description, starts_at, link, price, active, created_at) VALUES(?,?,?,?,?,?,?)')
+        .run(...vals, Date.now());
+    }
+    return json(res, 200, { ok: true, webinars: list() });
+  }
+  if (url.pathname === '/api/admin/webinars/delete' && req.method === 'POST') {
+    const b = await readBody(req);
+    db.prepare('DELETE FROM webinars WHERE id=?').run(Number(b.id));
+    return json(res, 200, { ok: true, webinars: list() });
+  }
+  return json(res, 404, { error: 'not_found' });
+}
+
 const AUTHED = {
   'GET /api/state': stateHandler,
   'GET /api/rates': ratesHandler,
@@ -582,6 +656,17 @@ async function handler(req, res) {
       return json(res, 200, { ok: true, mock: MOCK_PAYMENTS, botToken: !!BOT_TOKEN, webappUrl: !!WEBAPP_URL });
     }
     if (key === 'POST /api/telegram/webhook') return await webhookHandler(req, res);
+
+    if (req.method === 'GET' && url.pathname === '/admin') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(ADMIN_HTML);
+      return;
+    }
+    if (url.pathname.startsWith('/api/admin/')) {
+      if (!ADMIN_KEY) return json(res, 404, { error: 'admin_disabled' });
+      if (req.headers['x-admin-key'] !== ADMIN_KEY) return json(res, 401, { error: 'forbidden' });
+      return await adminApi(req, res, url);
+    }
 
     const fn = AUTHED[key];
     if (fn) {
