@@ -107,22 +107,45 @@ const REDEEM_ASSETS = ['ton'];
 
 // ---------- auth ----------
 function verifyInitData(initData, botToken) {
+  if (!initData) { console.warn('[auth] empty initData'); return null; }
+  if (!botToken) { console.warn('[auth] BOT_TOKEN is empty'); return null; }
   const p = new URLSearchParams(initData);
   const hash = p.get('hash');
-  if (!hash || !botToken) return null;
-  p.delete('hash');
-  p.delete('signature');
-  const dcs = [...p.entries()]
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([k, v]) => `${k}=${v}`)
-    .join('\n');
-  const secret = crypto.createHmac('sha256', 'WebAppData').update(botToken).digest();
-  const calc = crypto.createHmac('sha256', secret).update(dcs).digest('hex');
-  const a = Buffer.from(calc), b = Buffer.from(hash);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  if (!hash) { console.warn('[auth] no hash in initData'); return null; }
   const authDate = Number(p.get('auth_date'));
-  if (!authDate || Date.now() / 1000 - authDate > MAX_AGE) return null;
-  try { return JSON.parse(p.get('user') || 'null'); } catch { return null; }
+  const user = p.get('user');
+
+  const withSig = new URLSearchParams(initData);
+  withSig.delete('hash');
+  const withoutSig = new URLSearchParams(withSig);
+  withoutSig.delete('signature');
+
+  const secret = crypto.createHmac('sha256', 'WebAppData').update(botToken).digest();
+  const calc = (params) => crypto.createHmac('sha256', secret)
+    .update([...params.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([k, v]) => `${k}=${v}`)
+      .join('\n'))
+    .digest('hex');
+
+  const expected = Buffer.from(hash);
+  const ok = [calc(withoutSig), calc(withSig)].some((h) => {
+    const a = Buffer.from(h);
+    return a.length === expected.length && crypto.timingSafeEqual(a, expected);
+  });
+  if (!ok) {
+    console.warn('[auth] hash mismatch', JSON.stringify({
+      hasSignature: p.has('signature'),
+      fields: [...new Set(p.keys())],
+      ageSec: Math.round(Date.now() / 1000 - (authDate || 0)),
+    }));
+    return null;
+  }
+  if (!authDate || Date.now() / 1000 - authDate > MAX_AGE) {
+    console.warn('[auth] expired auth_date', authDate);
+    return null;
+  }
+  try { return JSON.parse(user || 'null'); } catch { console.warn('[auth] bad user json'); return null; }
 }
 
 const getUser = (id) => db.prepare('SELECT * FROM users WHERE id = ?').get(id);
