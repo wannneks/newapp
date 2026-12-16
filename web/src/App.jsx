@@ -275,7 +275,10 @@ export default function App() {
               <div className="title">{p.value.toLocaleString('ru-RU')} ₽</div>
             </div>
           ))}
-          {(rates?.crypto || []).length > 0 && <div className="title" style={{ marginTop: 6 }}>Криптовалюта</div>}
+          {rates && (rates.crypto || []).length > 0 && <div className="title" style={{ marginTop: 6 }}>Криптовалюта</div>}
+          {rates && rates.crypto && rates.crypto.length === 0 && (
+            <div className="card"><div className="sub">Крипта сейчас недоступна — нажми «Обновить курс» позже.</div></div>
+          )}
           {(rates?.crypto || []).map((c) => (
             <div className="card row" key={c.code}>
               <div>

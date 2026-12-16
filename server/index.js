@@ -498,21 +498,41 @@ const CRYPTO = {
 const CRYPTO_NAMES = { BTC: 'Bitcoin', ETH: 'Ethereum', SOL: 'Solana', TON: 'Toncoin' };
 let ratesCache = { ts: 0, data: null };
 
-async function loadCrypto() {
+async function loadCrypto(usdRub) {
   try {
     const ids = Object.keys(CRYPTO).join(',');
     const r = await fetch(`https://api.coingecko.com/api/v3/simple/price?ids=${ids}&vs_currencies=usd,rub`, {
       headers: { 'user-agent': 'sparks-app/1.0', accept: 'application/json' },
       signal: AbortSignal.timeout(8000),
     });
+    if (!r.ok) console.warn('[rates] coingecko status', r.status);
     const j = await r.json();
-    return Object.entries(CRYPTO)
+    const list = Object.entries(CRYPTO)
       .map(([id, code]) => ({ code, name: CRYPTO_NAMES[code], usd: j[id] && j[id].usd, rub: j[id] && j[id].rub }))
       .filter((c) => c.usd);
+    if (list.length) return list;
   } catch (e) {
     console.warn('[rates] coingecko failed:', e.message);
-    return [];
   }
+
+  try {
+    const symbols = { BTC: 'BTCUSDT', ETH: 'ETHUSDT', SOL: 'SOLUSDT', TON: 'TONUSDT' };
+    const entries = await Promise.all(Object.entries(symbols).map(async ([code, sym]) => {
+      const r = await fetch(`https://api.binance.com/api/v3/ticker/price?symbol=${sym}`, {
+        headers: { 'user-agent': 'sparks-app/1.0' },
+        signal: AbortSignal.timeout(8000),
+      });
+      const j = await r.json();
+      const usd = Number(j.price);
+      if (!Number.isFinite(usd) || usd <= 0) return null;
+      return { code, name: CRYPTO_NAMES[code], usd, rub: usdRub ? Math.round(usd * usdRub * 100) / 100 : 0 };
+    }));
+    const list = entries.filter(Boolean);
+    if (list.length) return list;
+  } catch (e) {
+    console.warn('[rates] binance failed:', e.message);
+  }
+  return [];
 }
 
 async function loadRatesUpstream() {
@@ -556,7 +576,8 @@ async function loadRatesUpstream() {
 async function getRates(force) {
   if (!force && ratesCache.data && Date.now() - ratesCache.ts < 30 * 60 * 1000) return ratesCache.data;
   const data = await loadRatesUpstream();
-  data.crypto = await loadCrypto();
+  const usdRub = (data.pairs.find((p) => p.code === 'USD') || {}).value || 0;
+  data.crypto = await loadCrypto(usdRub);
   ratesCache = { ts: Date.now(), data };
   return data;
 }
