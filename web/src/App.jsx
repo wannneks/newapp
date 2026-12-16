@@ -7,7 +7,7 @@ const fmtTime = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2,
 const TABS = [
   { id: 'tasks', label: 'Задания' },
   { id: 'journal', label: 'Ежедневник' },
-  { id: 'rates', label: 'Валюты' },
+  { id: 'rates', label: 'Курсы' },
   { id: 'shop', label: 'Магазин' },
   { id: 'webinars', label: 'Вебинары' },
   { id: 'season', label: 'Сезон' },
@@ -273,6 +273,19 @@ export default function App() {
                 <div className="sub">{p.name}</div>
               </div>
               <div className="title">{p.value.toLocaleString('ru-RU')} ₽</div>
+            </div>
+          ))}
+          {(rates?.crypto || []).length > 0 && <div className="title" style={{ marginTop: 6 }}>Криптовалюта</div>}
+          {(rates?.crypto || []).map((c) => (
+            <div className="card row" key={c.code}>
+              <div>
+                <div className="title">{c.code}</div>
+                <div className="sub">{c.name}</div>
+              </div>
+              <div style={{ textAlign: 'right' }}>
+                <div className="title">${Number(c.usd).toLocaleString('ru-RU')}</div>
+                <div className="sub">{Number(c.rub).toLocaleString('ru-RU')} ₽</div>
+              </div>
             </div>
           ))}
         </div>

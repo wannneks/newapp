@@ -488,14 +488,32 @@ async function redeemHandler(req, res) {
 const RATE_CODES = {
   USD: 'Доллар США',
   EUR: 'Евро',
-  GBP: 'Фунт стерлингов',
-  CNY: 'Китайский юань',
-  JPY: 'Японская иена',
-  CHF: 'Швейцарский франк',
-  TRY: 'Турецкая лира',
-  KZT: 'Казахстанский тенге',
 };
+const CRYPTO = {
+  bitcoin: 'BTC',
+  ethereum: 'ETH',
+  solana: 'SOL',
+  'the-open-network': 'TON',
+};
+const CRYPTO_NAMES = { BTC: 'Bitcoin', ETH: 'Ethereum', SOL: 'Solana', TON: 'Toncoin' };
 let ratesCache = { ts: 0, data: null };
+
+async function loadCrypto() {
+  try {
+    const ids = Object.keys(CRYPTO).join(',');
+    const r = await fetch(`https://api.coingecko.com/api/v3/simple/price?ids=${ids}&vs_currencies=usd,rub`, {
+      headers: { 'user-agent': 'sparks-app/1.0', accept: 'application/json' },
+      signal: AbortSignal.timeout(8000),
+    });
+    const j = await r.json();
+    return Object.entries(CRYPTO)
+      .map(([id, code]) => ({ code, name: CRYPTO_NAMES[code], usd: j[id] && j[id].usd, rub: j[id] && j[id].rub }))
+      .filter((c) => c.usd);
+  } catch (e) {
+    console.warn('[rates] coingecko failed:', e.message);
+    return [];
+  }
+}
 
 async function loadRatesUpstream() {
   try {
@@ -538,6 +556,7 @@ async function loadRatesUpstream() {
 async function getRates(force) {
   if (!force && ratesCache.data && Date.now() - ratesCache.ts < 30 * 60 * 1000) return ratesCache.data;
   const data = await loadRatesUpstream();
+  data.crypto = await loadCrypto();
   ratesCache = { ts: Date.now(), data };
   return data;
 }
