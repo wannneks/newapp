@@ -35,10 +35,25 @@
   </form>
   <h2>Список</h2>
   <div id="list"></div>
+
+  <h2>Подписки (задания)</h2>
+  <p style="font-size:13px;color:#99a">Бот должен быть администратором канала/группы, иначе проверка подписки не сработает.</p>
+  <form id="subform" onsubmit="saveSub(event)">
+    <input type="hidden" name="id">
+    <label>Название задания</label><input name="title" placeholder="Подписаться на канал" required>
+    <label>Канал / группа (@username или ссылка t.me/...)</label><input name="channel" placeholder="@georussaGLE" required>
+    <label>Ссылка для кнопки «Подписаться»</label><input name="link" placeholder="https://t.me/georussaGLE">
+    <label>Награда, искр</label><input name="reward" type="number" min="1" value="10">
+    <button type="submit">Сохранить подписку</button>
+    <button type="button" onclick="resetSub()" style="background:#555">Очистить</button>
+  </form>
+  <div id="sublist"></div>
+
   <p><button onclick="logout()" style="background:#555">Выйти</button></p>
 </div>
 <script>
 let items = [];
+let subs = [];
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 async function call(path, body) {
   const r = await fetch(path, {
@@ -70,9 +85,59 @@ async function show() {
           <button onclick="del(${w.id})" style="background:#b33">Удалить</button>
         </div>
       </div>`).join('') || '<p>Пока пусто.</p>';
+    await showSubs();
   } catch (e) {
     alert('Ошибка: ' + e.message);
   }
+}
+async function showSubs() {
+  const d = await call('/api/admin/subs');
+  subs = d.subs || [];
+  document.getElementById('sublist').innerHTML = subs.map((s) => `
+    <div class="card">
+      <b>${esc(s.title)}</b> <span style="color:#99a">· +${s.reward} искр · id ${s.id}</span>
+      <div style="font-size:12px;color:#99a;word-break:break-all">${esc(s.channel)}</div>
+      <div style="font-size:12px;color:#99a;word-break:break-all">${esc(s.link)}</div>
+      <div style="margin-top:6px">
+        <button onclick="editSub(${s.id})">Изменить</button>
+        <button onclick="delSub(${s.id})" style="background:#b33">Удалить</button>
+      </div>
+    </div>`).join('') || '<p>Пока пусто.</p>';
+}
+function editSub(id) {
+  const s = subs.find((x) => x.id === id);
+  if (!s) return;
+  const f = document.getElementById('subform');
+  ['id', 'title', 'channel', 'link', 'reward'].forEach((k) => { f.elements[k].value = s[k] == null ? '' : s[k]; });
+  f.scrollIntoView();
+}
+function resetSub() {
+  const f = document.getElementById('subform');
+  f.reset();
+  f.elements.id.value = '';
+  f.elements.reward.value = 10;
+}
+async function saveSub(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  try {
+    await call('/api/admin/subs/save', {
+      id: f.get('id') || undefined,
+      title: f.get('title'),
+      channel: f.get('channel'),
+      link: f.get('link'),
+      reward: Number(f.get('reward')),
+    });
+    resetSub();
+    await showSubs();
+  } catch (err) {
+    alert('Ошибка: ' + err.message);
+  }
+}
+async function delSub(id) {
+  if (!confirm('Удалить задание?')) return;
+  try { await call('/api/admin/subs/delete', { id }); await showSubs(); }
+  catch (err) { alert('Ошибка: ' + err.message); }
 }
 function edit(id) {
   const w = items.find((x) => x.id === id);

@@ -88,6 +88,21 @@ CREATE TABLE IF NOT EXISTS webinar_access (
   paid_at INTEGER NOT NULL,
   PRIMARY KEY (user_id, webinar_id)
 );
+CREATE TABLE IF NOT EXISTS subs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  channel TEXT NOT NULL,
+  link TEXT NOT NULL DEFAULT '',
+  reward INTEGER NOT NULL DEFAULT 10,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sub_done (
+  user_id INTEGER NOT NULL,
+  sub_id INTEGER NOT NULL,
+  done_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, sub_id)
+);
 `);
 
 // ---------- time helpers (day boundary uses TZ_OFFSET_HOURS) ----------
@@ -230,6 +245,11 @@ function stateFor(user, day) {
       pending,
       assets: REDEEM_ASSETS,
     },
+    subs: db.prepare(`SELECT s.id, s.title, s.link, s.reward,
+        (SELECT 1 FROM sub_done d WHERE d.user_id = ? AND d.sub_id = s.id) AS done
+      FROM subs s WHERE s.active = 1 ORDER BY s.id DESC`).all(user.id).map((s) => ({
+      id: s.id, title: s.title, link: s.link, reward: s.reward, done: !!s.done,
+    })),
     webinars: db.prepare(`SELECT w.id, w.title, w.description, w.starts_at, w.price, w.link,
         (SELECT 1 FROM webinar_access a WHERE a.user_id = ? AND a.webinar_id = w.id) AS owned
       FROM webinars w WHERE w.active = 1 ORDER BY w.id DESC`).all(user.id).map((w) => ({
@@ -380,6 +400,30 @@ async function invoiceHandler(req, res) {
     console.error('invoice failed', e);
     json(res, 502, { error: 'telegram_unreachable' });
   }
+}
+
+async function subHandler(req, res) {
+  const body = await readBody(req);
+  const sub = db.prepare('SELECT * FROM subs WHERE id=? AND active=1').get(Number(body.id));
+  if (!sub) return json(res, 400, { error: 'unknown_sub' });
+  if (db.prepare('SELECT 1 AS x FROM sub_done WHERE user_id=? AND sub_id=?').get(req.user.id, sub.id)) {
+    return json(res, 409, { error: 'already_done' });
+  }
+  if (!BOT_TOKEN) return json(res, 503, { error: 'check_failed' });
+  const r = await tgCall('getChatMember', { chat_id: sub.channel, user_id: req.user.id });
+  if (!r || !r.ok) {
+    console.warn('[sub] getChatMember failed:', r && r.description);
+    return json(res, 502, { error: 'check_failed' });
+  }
+  const status = r.result && r.result.status;
+  const member = ['creator', 'administrator', 'member'].includes(status) || (status === 'restricted' && r.result.is_member);
+  if (!member) return json(res, 403, { error: 'not_subscribed' });
+  const info = db.prepare('INSERT OR IGNORE INTO sub_done(user_id, sub_id, done_at) VALUES(?,?,?)')
+    .run(req.user.id, sub.id, Date.now());
+  if (info.changes) {
+    db.prepare('UPDATE users SET sparks = sparks + ? WHERE id=?').run(sub.reward, req.user.id);
+  }
+  json(res, 200, { ok: true, gained: info.changes ? sub.reward : 0, state: stateFor(getUser(req.user.id), dayOf()) });
 }
 
 async function redeemHandler(req, res) {
@@ -636,6 +680,38 @@ async function adminApi(req, res, url) {
     db.prepare('DELETE FROM webinars WHERE id=?').run(Number(b.id));
     return json(res, 200, { ok: true, webinars: list() });
   }
+
+  const subList = () => db.prepare('SELECT * FROM subs ORDER BY id DESC').all();
+  if (url.pathname === '/api/admin/subs' && req.method === 'GET') {
+    return json(res, 200, { subs: subList() });
+  }
+  if (url.pathname === '/api/admin/subs/save' && req.method === 'POST') {
+    const b = await readBody(req);
+    let channel = String(b.channel || '').trim();
+    if (channel.includes('t.me/')) {
+      channel = '@' + channel.split('t.me/')[1].replace(/^s\//, '').split(/[?#/]/)[0];
+    } else if (channel && !channel.startsWith('@') && !/^-?\d+$/.test(channel)) {
+      channel = '@' + channel;
+    }
+    if (!channel) return json(res, 400, { error: 'channel_required' });
+    let link = String(b.link || '').trim();
+    if (!link && channel.startsWith('@')) link = `https://t.me/${channel.slice(1)}`;
+    const title = String(b.title || '').trim() || 'Подписаться на канал';
+    const vals = [title, channel, link, Math.max(1, Number(b.reward) || 10), b.active === 0 || b.active === false ? 0 : 1];
+    if (b.id) {
+      db.prepare('UPDATE subs SET title=?, channel=?, link=?, reward=?, active=? WHERE id=?').run(...vals, Number(b.id));
+    } else {
+      db.prepare('INSERT INTO subs(title, channel, link, reward, active, created_at) VALUES(?,?,?,?,?,?)')
+        .run(...vals, Date.now());
+    }
+    return json(res, 200, { ok: true, subs: subList() });
+  }
+  if (url.pathname === '/api/admin/subs/delete' && req.method === 'POST') {
+    const b = await readBody(req);
+    db.prepare('DELETE FROM subs WHERE id=?').run(Number(b.id));
+    return json(res, 200, { ok: true, subs: subList() });
+  }
+
   return json(res, 404, { error: 'not_found' });
 }
 
@@ -644,6 +720,7 @@ const AUTHED = {
   'GET /api/rates': ratesHandler,
   'POST /api/action': actionHandler,
   'POST /api/invoice': invoiceHandler,
+  'POST /api/sub': subHandler,
   'POST /api/redeem': redeemHandler,
 };
 

@@ -66,6 +66,26 @@ export default function App() {
     }
   }
 
+  async function checkSub(id) {
+    if (busy) return;
+    setBusy(true);
+    setMsg('');
+    try {
+      const r = await api('/api/sub', { method: 'POST', body: JSON.stringify({ id }) });
+      setState(r.state);
+      setMsg(`+${r.gained} искр за подписку`);
+    } catch (e) {
+      const text = {
+        not_subscribed: 'Подписка не найдена. Подпишись и нажми «Проверить» ещё раз',
+        check_failed: 'Не удалось проверить подписку. Бот должен быть админом канала',
+        already_done: 'Уже выполнено',
+      }[e.message];
+      setMsg(text || e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function buy(item) {
     if (busy) return;
     setBusy(true);
@@ -169,6 +189,24 @@ export default function App() {
                 <button key={i} className="opt" disabled={busy} onClick={() => act({ kind: 'quiz', option: i })}>{opt}</button>
               ))}
           </div>
+          {state.subs.length > 0 && <div className="title" style={{ marginTop: 6 }}>Подписки</div>}
+          {state.subs.map((s) => (
+            <div className="card" key={`sub-${s.id}`}>
+              <div className="row">
+                <div>
+                  <div className="title">{s.title}</div>
+                  <div className="sub">+{s.reward} искр</div>
+                </div>
+                {s.done && <span className="done">Готово ✓</span>}
+              </div>
+              {!s.done && (
+                <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                  <button disabled={busy} onClick={() => tg.openTelegramLink(s.link)}>Подписаться</button>
+                  <button disabled={busy} onClick={() => checkSub(s.id)}>Проверить</button>
+                </div>
+              )}
+            </div>
+          ))}
         </div>
       )}
 
