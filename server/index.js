@@ -13,6 +13,7 @@ const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || '';
 const BOT_USERNAME = process.env.BOT_USERNAME || '';
 const APP_NAME = process.env.APP_NAME || 'app';
 const WEBAPP_URL = process.env.WEBAPP_URL || '';
+const MOCK_PAYMENTS = process.env.MOCK_PAYMENTS === '1';
 const DEV_AUTH = process.env.DEV_AUTH === '1';
 const PORT = Number(process.env.PORT || 8080);
 const OFF = Number(process.env.TZ_OFFSET_HOURS ?? 3) * 3600_000;
@@ -295,6 +296,7 @@ async function invoiceHandler(req, res) {
   const body = await readBody(req);
   const item = SHOP[String(body.item || '')];
   if (!item) return json(res, 400, { error: 'unknown_item' });
+  console.log('[invoice]', item.id, 'mock=' + MOCK_PAYMENTS);
   if (!BOT_TOKEN) return json(res, 503, { error: 'bot_not_configured' });
 
   const info = db.prepare('INSERT INTO orders(user_id, item, stars, status, payload, created_at) VALUES(?,?,?,?,?,?)')
@@ -302,6 +304,13 @@ async function invoiceHandler(req, res) {
   const orderId = Number(info.lastInsertRowid);
   const payload = `order:${orderId}`;
   db.prepare('UPDATE orders SET payload=? WHERE id=?').run(payload, orderId);
+
+  if (MOCK_PAYMENTS) {
+    db.prepare('UPDATE orders SET status=? WHERE id=?').run('paid', orderId);
+    grantItem(req.user.id, item.id);
+    console.warn('[mock] paid order', orderId, item.id);
+    return json(res, 200, { mock: true });
+  }
 
   try {
     const r = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/createInvoiceLink`, {
@@ -397,12 +406,7 @@ async function webhookHandler(req, res) {
         db.exec('BEGIN');
         db.prepare('UPDATE orders SET status=?, charge_id=? WHERE id=?')
           .run('paid', sp.telegram_payment_charge_id || null, orderId);
-        if (order.item === 'freeze') {
-          db.prepare('UPDATE users SET freezes = freezes + 1 WHERE id=?').run(order.user_id);
-        } else if (order.item === 'boost') {
-          db.prepare('UPDATE users SET boost_until = MAX(boost_until, ?) + ? WHERE id=?')
-            .run(Date.now(), 86400_000, order.user_id);
-        }
+        grantItem(order.user_id, order.item);
         db.exec('COMMIT');
       } catch (e) {
         try { db.exec('ROLLBACK'); } catch { /* ignore */ }
@@ -439,6 +443,15 @@ function send(res, status) {
   const buf = Buffer.from(status === 200 ? 'ok' : 'error');
   res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'content-length': buf.length });
   res.end(buf);
+}
+
+function grantItem(userId, itemId) {
+  if (itemId === 'freeze') {
+    db.prepare('UPDATE users SET freezes = freezes + 1 WHERE id=?').run(userId);
+  } else if (itemId === 'boost') {
+    db.prepare('UPDATE users SET boost_until = MAX(boost_until, ?) + ? WHERE id=?')
+      .run(Date.now(), 86400_000, userId);
+  }
 }
 
 async function tgCall(method, payload) {
@@ -488,7 +501,9 @@ async function handler(req, res) {
   const key = `${req.method} ${url.pathname}`;
 
   try {
-    if (key === 'GET /api/health') return json(res, 200, { ok: true });
+    if (key === 'GET /api/health') {
+      return json(res, 200, { ok: true, mock: MOCK_PAYMENTS, botToken: !!BOT_TOKEN, webappUrl: !!WEBAPP_URL });
+    }
     if (key === 'POST /api/telegram/webhook') return await webhookHandler(req, res);
 
     const fn = AUTHED[key];

@@ -52,8 +52,14 @@ export default function App() {
     setBusy(true);
     setMsg('');
     try {
-      const { url } = await api('/api/invoice', { method: 'POST', body: JSON.stringify({ item }) });
-      tg.openInvoice(url, async (status) => {
+      const res = await api('/api/invoice', { method: 'POST', body: JSON.stringify({ item }) });
+      if (res.mock) {
+        await refresh();
+        setMsg('Тестовая покупка выдана ✅');
+        setBusy(false);
+        return;
+      }
+      tg.openInvoice(res.url, async (status) => {
         setBusy(false);
         if (status === 'paid') {
           setMsg('Оплачено ✅');
