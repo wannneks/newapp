@@ -129,6 +129,7 @@ const dayIndex = (d) => Math.floor(Date.parse(`${d}T00:00:00Z`) / 86400_000);
 const TASKS = [
   { kind: 'checkin', title: 'Ежедневный чекин', reward: 10 },
   { kind: 'study', title: 'Учёба / работа 30 минут', reward: 15, duration: 30 * 60 },
+  { kind: 'read', title: 'Прочитать курс дня', reward: 15, duration: 2 * 60 },
 ];
 
 const QUIZ = [
@@ -308,6 +309,10 @@ async function actionHandler(req, res) {
 
   if (db.prepare('SELECT 1 AS x FROM actions WHERE user_id=? AND day=? AND kind=?').get(user.id, day, kind)) {
     return json(res, 409, { error: 'already_done' });
+  }
+
+  if (kind === 'read' && !db.prepare('SELECT 1 AS x FROM courses WHERE active=1 LIMIT 1').get()) {
+    return json(res, 409, { error: 'no_course' });
   }
 
   if (task && task.duration) {

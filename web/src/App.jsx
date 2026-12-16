@@ -70,8 +70,9 @@ export default function App() {
       if (r.started) setMsg('Таймер запущен ⏱');
       else if (body.kind === 'quiz') setMsg(r.correct ? `Верно! +${r.gained} искр` : 'Неверно. Попробуй завтра');
       else setMsg(`+${r.gained} искр`);
+      if (body.kind === 'read' && r.started) setTab('journal');
     } catch (e) {
-      setMsg(e.message === 'not_ready' ? 'Время ещё не вышло' : e.message);
+      setMsg(e.message === 'not_ready' ? 'Время ещё не вышло' : e.message === 'no_course' ? 'В Ежедневнике пока нет курсов' : e.message);
     } finally {
       setBusy(false);
     }
