@@ -1,0 +1,191 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { tg } from './tg.js';
+import { api } from './api.js';
+
+const TABS = [
+  { id: 'tasks', label: 'Задания' },
+  { id: 'shop', label: 'Магазин' },
+  { id: 'season', label: 'Сезон' },
+];
+
+export default function App() {
+  const [state, setState] = useState(null);
+  const [tab, setTab] = useState('tasks');
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+
+  const startApp = useMemo(() => {
+    const p = new URLSearchParams(location.search);
+    const dev = p.get('dev');
+    if (dev) sessionStorage.setItem('dev', dev);
+    return tg.initDataUnsafe?.start_param || p.get('startapp') || '';
+  }, []);
+
+  const refresh = useCallback(async () => {
+    try {
+      setState(await api(`/api/state?start=${encodeURIComponent(startApp)}`));
+    } catch (e) {
+      setMsg(e.message);
+    }
+  }, [startApp]);
+
+  useEffect(() => { refresh(); }, [refresh]);
+
+  async function act(body) {
+    if (busy) return;
+    setBusy(true);
+    setMsg('');
+    try {
+      const r = await api('/api/action', { method: 'POST', body: JSON.stringify(body) });
+      setState(r.state);
+      if (body.kind === 'quiz') setMsg(r.correct ? `Верно! +${r.gained} искр` : 'Неверно. Попробуй завтра');
+      else setMsg(`+${r.gained} искр`);
+    } catch (e) {
+      setMsg(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function buy(item) {
+    if (busy) return;
+    setBusy(true);
+    setMsg('');
+    try {
+      const { url } = await api('/api/invoice', { method: 'POST', body: JSON.stringify({ item }) });
+      tg.openInvoice(url, async (status) => {
+        setBusy(false);
+        if (status === 'paid') {
+          setMsg('Оплачено ✅');
+          await refresh();
+        } else if (status === 'failed') {
+          setMsg('Оплата не прошла');
+        }
+      });
+    } catch (e) {
+      setMsg(e.message);
+      setBusy(false);
+    }
+  }
+
+  async function redeem() {
+    if (busy) return;
+    setBusy(true);
+    setMsg('');
+    try {
+      const r = await api('/api/redeem', { method: 'POST', body: JSON.stringify({ asset: 'ton' }) });
+      setState(r.state);
+      setMsg('Заявка на выплату создана');
+    } catch (e) {
+      setMsg(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!state) {
+    return (
+      <div className="wrap">
+        <div className="empty">
+          {msg === 'unauthorized'
+            ? 'Открой приложение через Telegram. Для теста в браузере добавь в адрес ?dev=12345 (и DEV_AUTH=1 в .env).'
+            : `Загрузка… ${msg}`}
+        </div>
+      </div>
+    );
+  }
+
+  const u = state.user;
+  const boosted = u.boost_until > Date.now();
+  const refLink = state.referral.link;
+
+  return (
+    <div className="wrap">
+      <div className="hero">
+        <div className="hero-top">
+          <span className="who">Привет, {u.first_name || 'друг'} 👋</span>
+          <span className="lvl">Ур. {u.level}</span>
+        </div>
+        <div className="stats">
+          <div className="stat"><b>{u.streak}</b><span>серия 🔥</span></div>
+          <div className="stat"><b>{u.sparks}</b><span>искры ⚡</span></div>
+          <div className="stat"><b>{u.freezes}</b><span>заморозки 🧊</span></div>
+        </div>
+        {boosted && <div className="badge">Буст ×2 активен до {new Date(u.boost_until).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}</div>}
+      </div>
+
+      <div className="tabs">
+        {TABS.map((t) => (
+          <button key={t.id} className={tab === t.id ? 'tab active' : 'tab'} onClick={() => setTab(t.id)}>{t.label}</button>
+        ))}
+      </div>
+
+      {msg && <div className="toast">{msg}</div>}
+
+      {tab === 'tasks' && (
+        <div className="list">
+          {state.tasks.map((t) => (
+            <div className="card row" key={t.kind}>
+              <div>
+                <div className="title">{t.title}</div>
+                <div className="sub">+{t.reward} искр</div>
+              </div>
+              {t.done
+                ? <span className="done">Готово ✓</span>
+                : <button disabled={busy} onClick={() => act({ kind: t.kind })}>Выполнить</button>}
+            </div>
+          ))}
+          <div className="card">
+            <div className="title">Викторина дня</div>
+            <div className="sub">{state.quiz.question}</div>
+            {state.quiz.done
+              ? <span className="done">{state.quiz.correct ? 'Верно ✓' : 'Неверно ✗'}</span>
+              : state.quiz.options.map((opt, i) => (
+                <button key={i} className="opt" disabled={busy} onClick={() => act({ kind: 'quiz', option: i })}>{opt}</button>
+              ))}
+          </div>
+        </div>
+      )}
+
+      {tab === 'shop' && (
+        <div className="list">
+          {state.shop.map((item) => (
+            <div className="card row" key={item.id}>
+              <div>
+                <div className="title">{item.title}</div>
+                <div className="sub">{item.desc}</div>
+              </div>
+              <button disabled={busy} onClick={() => buy(item.id)}>{item.price} ⭐</button>
+            </div>
+          ))}
+          <div className="note">Покупки проходят через Telegram Stars. Искры нельзя купить — только заработать.</div>
+        </div>
+      )}
+
+      {tab === 'season' && (
+        <div className="list">
+          <div className="card">
+            <div className="title">Конвертация в TON</div>
+            <div className="sub">
+              1 TON = {state.redeem.rate} искр. Минимум: {state.redeem.min} искр и серия {state.redeem.minStreak} дней.
+            </div>
+            <div className="sub">У тебя: {u.sparks} искр, лучшая серия: {u.longest} дн. Заявок в обработке: {state.redeem.pending}.</div>
+            <button disabled={busy || !state.redeem.unlocked || u.sparks < state.redeem.min} onClick={redeem}>
+              {state.redeem.unlocked ? 'Оставить заявку на вывод' : `Открой после серии ${state.redeem.minStreak} дней`}
+            </button>
+          </div>
+          <div className="card">
+            <div className="title">Друзья</div>
+            <div className="sub">
+              Приглашено: {state.referral.count}. За друга, который сделает чекин: +50 искр тебе, +25 ему.
+            </div>
+            {refLink
+              ? <button disabled={busy} onClick={() => tg.openTelegramLink(`https://t.me/share/url?url=${encodeURIComponent(refLink)}&text=${encodeURIComponent('Копи привычки и собирай искры 🔥')}`)}>Позвать друга</button>
+              : <div className="sub">Ссылка появится после настройки BOT_USERNAME.</div>}
+          </div>
+          <div className="note">Внутренние искры не являются токеном и не продаются. Заявки на TON обрабатываются вручную (MVP).</div>
+        </div>
+      )}
+    </div>
+  );
+}

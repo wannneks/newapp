@@ -1,0 +1,462 @@
+import http from 'node:http';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import fs from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+
+try { process.loadEnvFile('.env'); } catch { /* .env may be absent */ }
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const BOT_TOKEN = process.env.BOT_TOKEN || '';
+const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || '';
+const BOT_USERNAME = process.env.BOT_USERNAME || '';
+const APP_NAME = process.env.APP_NAME || 'app';
+const DEV_AUTH = process.env.DEV_AUTH === '1';
+const PORT = Number(process.env.PORT || 8080);
+const OFF = Number(process.env.TZ_OFFSET_HOURS ?? 3) * 3600_000;
+const MAX_AGE = Number(process.env.INITDATA_MAX_AGE || 86400);
+
+const DB_PATH = process.env.DB_PATH || path.join(ROOT, '..', 'data.sqlite');
+fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+const db = new DatabaseSync(DB_PATH);
+db.exec(`
+PRAGMA journal_mode = WAL;
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY,
+  username TEXT,
+  first_name TEXT,
+  sparks INTEGER NOT NULL DEFAULT 0,
+  streak INTEGER NOT NULL DEFAULT 0,
+  longest INTEGER NOT NULL DEFAULT 0,
+  last_day TEXT,
+  freezes INTEGER NOT NULL DEFAULT 0,
+  boost_until INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS actions (
+  user_id INTEGER NOT NULL,
+  day TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  value INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (user_id, day, kind)
+);
+CREATE TABLE IF NOT EXISTS orders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  item TEXT NOT NULL,
+  stars INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  payload TEXT NOT NULL,
+  charge_id TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS redemptions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  sparks INTEGER NOT NULL,
+  asset TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS referrals (
+  invited INTEGER PRIMARY KEY,
+  inviter INTEGER NOT NULL,
+  rewarded INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+`);
+
+// ---------- time helpers (day boundary uses TZ_OFFSET_HOURS) ----------
+const dayOf = (ms = Date.now()) => new Date(ms + OFF).toISOString().slice(0, 10);
+const prevDay = (d) => new Date(Date.parse(`${d}T00:00:00Z`) - 86400_000).toISOString().slice(0, 10);
+const dayIndex = (d) => Math.floor(Date.parse(`${d}T00:00:00Z`) / 86400_000);
+
+// ---------- game config ----------
+const TASKS = [
+  { kind: 'checkin', title: 'Ежедневный чекин', reward: 10 },
+  { kind: 'sport', title: 'Спорт 20 минут', reward: 15 },
+  { kind: 'study', title: 'Учёба / работа 30 минут', reward: 15 },
+  { kind: 'read', title: 'Статья о крипте', reward: 20 },
+];
+
+const QUIZ = [
+  { q: 'Что такое Seed-фраза кошелька?', options: ['Пароль от биржи', 'Набор слов для восстановления доступа', 'Адрес кошелька', 'Комиссия сети'], answer: 1 },
+  { q: 'Какой блокчейн Telegram использует для криптоопераций в мини-аппах?', options: ['Ethereum', 'Solana', 'TON', 'Bitcoin'], answer: 2 },
+  { q: 'Что нельзя делать с seed-фразой?', options: ['Хранить офлайн', 'Передавать третьим лицам', 'Записать на бумагу', 'Хранить в сейфе'], answer: 1 },
+  { q: 'Что такое комиссия сети (gas)?', options: ['Плата за хранение', 'Плата за обработку транзакции', 'Налог биржи', 'Бонус майнерам'], answer: 1 },
+  { q: 'Что такое стейкинг?', options: ['Блокировка монет для поддержки сети', 'Покупка NFT', 'Вывод на карту', 'Кредит под залог'], answer: 0 },
+  { q: 'Как безопаснее всего хранить крупную сумму крипты?', options: ['На бирже', 'В горячем кошельке в браузере', 'На холодном (аппаратном) кошельке', 'В переписке Telegram'], answer: 2 },
+  { q: 'Что означает DYOR?', options: ['Do Your Own Research', 'Dump Your Own Risk', 'Daily Yield On Rewards', 'Decentralized Yearly Operation'], answer: 0 },
+  { q: 'Что такое фиатные деньги?', options: ['Криптовалюта', 'Обычные деньги (рубль, доллар)', 'Токены проекта', 'NFT'], answer: 1 },
+];
+const quizFor = (d) => QUIZ[dayIndex(d) % QUIZ.length];
+
+const SHOP = {
+  freeze: { id: 'freeze', title: 'Заморозка серии', desc: 'Спасает серию при одном пропущенном дне', price: 25 },
+  boost: { id: 'boost', title: 'Буст ×2 на 24 часа', desc: 'Удваивает искры за задания', price: 30 },
+};
+
+const QUIZ_REWARD = 25;
+const REF_INVITER_BONUS = 50;
+const REF_INVITED_BONUS = 25;
+const MIN_REDEEM = 500;
+const SPARKS_PER_TON = 1000;
+const REDEEM_MIN_STREAK = 14;
+const REDEEM_ASSETS = ['ton'];
+
+// ---------- auth ----------
+function verifyInitData(initData, botToken) {
+  const p = new URLSearchParams(initData);
+  const hash = p.get('hash');
+  if (!hash || !botToken) return null;
+  p.delete('hash');
+  p.delete('signature');
+  const dcs = [...p.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([k, v]) => `${k}=${v}`)
+    .join('\n');
+  const secret = crypto.createHmac('sha256', 'WebAppData').update(botToken).digest();
+  const calc = crypto.createHmac('sha256', secret).update(dcs).digest('hex');
+  const a = Buffer.from(calc), b = Buffer.from(hash);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  const authDate = Number(p.get('auth_date'));
+  if (!authDate || Date.now() / 1000 - authDate > MAX_AGE) return null;
+  try { return JSON.parse(p.get('user') || 'null'); } catch { return null; }
+}
+
+const getUser = (id) => db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+
+function authenticate(req) {
+  let tg = null;
+  const dev = req.headers['x-dev-user'];
+  if (DEV_AUTH && dev) {
+    tg = { id: Number(dev), first_name: 'Dev', username: 'dev' };
+  } else {
+    tg = verifyInitData(String(req.headers.authorization || '').replace(/^tma\s+/i, ''), BOT_TOKEN);
+  }
+  if (!tg || !Number.isSafeInteger(tg.id)) return null;
+  let row = getUser(tg.id);
+  if (!row) {
+    db.prepare('INSERT INTO users(id, username, first_name, created_at) VALUES(?,?,?,?)')
+      .run(tg.id, tg.username || null, tg.first_name || null, Date.now());
+    row = getUser(tg.id);
+  }
+  return row;
+}
+
+// ---------- state ----------
+function stateFor(user, day) {
+  const acts = db.prepare('SELECT kind, value FROM actions WHERE user_id = ? AND day = ?').all(user.id, day);
+  const done = Object.fromEntries(acts.map((a) => [a.kind, a.value]));
+  const quiz = quizFor(day);
+  const pending = db.prepare("SELECT COUNT(*) AS n FROM redemptions WHERE user_id = ? AND status = 'pending'").get(user.id).n;
+  return {
+    day,
+    user: {
+      id: user.id,
+      first_name: user.first_name,
+      username: user.username,
+      sparks: user.sparks,
+      streak: user.streak,
+      longest: user.longest,
+      freezes: user.freezes,
+      boost_until: user.boost_until,
+      level: Math.floor(user.longest / 7) + 1,
+    },
+    tasks: TASKS.map((t) => ({ ...t, done: t.kind in done })),
+    quiz: { question: quiz.q, options: quiz.options, done: 'quiz' in done, correct: done.quiz === 1 },
+    shop: Object.values(SHOP),
+    redeem: {
+      min: MIN_REDEEM,
+      rate: SPARKS_PER_TON,
+      minStreak: REDEEM_MIN_STREAK,
+      unlocked: user.longest >= REDEEM_MIN_STREAK,
+      pending,
+      assets: REDEEM_ASSETS,
+    },
+    referral: {
+      count: db.prepare('SELECT COUNT(*) AS n FROM referrals WHERE inviter = ?').get(user.id).n,
+      link: BOT_USERNAME ? `https://t.me/${BOT_USERNAME}/${APP_NAME}?startapp=ref_${user.id}` : '',
+    },
+  };
+}
+
+// ---------- api handlers ----------
+async function stateHandler(req, res) {
+  const day = dayOf();
+  const m = String(new URL(req.url, 'http://localhost').searchParams.get('start') || '').match(/^ref_(\d+)$/);
+  if (m) {
+    const inviter = Number(m[1]);
+    if (inviter !== req.user.id && Number.isSafeInteger(inviter) && getUser(inviter)) {
+      db.prepare('INSERT OR IGNORE INTO referrals(invited, inviter, created_at) VALUES(?,?,?)')
+        .run(req.user.id, inviter, Date.now());
+    }
+  }
+  json(res, 200, stateFor(getUser(req.user.id), day));
+}
+
+async function actionHandler(req, res) {
+  const body = await readBody(req);
+  const kind = String(body.kind || '');
+  const day = dayOf();
+  const user = getUser(req.user.id);
+  const task = TASKS.find((t) => t.kind === kind);
+  const isQuiz = kind === 'quiz';
+  if (!task && !isQuiz) return json(res, 400, { error: 'unknown_action' });
+
+  if (db.prepare('SELECT 1 AS x FROM actions WHERE user_id=? AND day=? AND kind=?').get(user.id, day, kind)) {
+    return json(res, 409, { error: 'already_done' });
+  }
+
+  let base = 0, correct = 0;
+  if (task) {
+    base = task.reward;
+  } else {
+    const quiz = quizFor(day);
+    correct = Number(body.option) === quiz.answer ? 1 : 0;
+    base = correct ? QUIZ_REWARD : 0;
+  }
+
+  const mult = user.boost_until > Date.now() ? 2 : 1;
+  let amount = base * mult;
+  let streak = user.streak, longest = user.longest, freezes = user.freezes;
+
+  if (kind === 'checkin') {
+    if (user.last_day === prevDay(day)) {
+      streak = user.streak + 1;
+    } else if (user.last_day === prevDay(prevDay(day)) && user.freezes > 0) {
+      streak = user.streak + 1;
+      freezes -= 1;
+    } else {
+      streak = 1;
+    }
+    longest = Math.max(longest, streak);
+  }
+
+  try {
+    db.exec('BEGIN');
+    db.prepare('INSERT INTO actions(user_id, day, kind, value) VALUES(?,?,?,?)')
+      .run(user.id, day, kind, isQuiz ? correct : 1);
+    if (kind === 'checkin') {
+      db.prepare('UPDATE users SET streak=?, longest=?, last_day=?, freezes=? WHERE id=?')
+        .run(streak, longest, day, freezes, user.id);
+    }
+    if (amount > 0) db.prepare('UPDATE users SET sparks = sparks + ? WHERE id=?').run(amount, user.id);
+    if (kind === 'checkin') {
+      const ref = db.prepare('SELECT inviter FROM referrals WHERE invited=? AND rewarded=0').get(user.id);
+      if (ref) {
+        db.prepare('UPDATE referrals SET rewarded=1 WHERE invited=?').run(user.id);
+        db.prepare('UPDATE users SET sparks = sparks + ? WHERE id=?').run(REF_INVITER_BONUS, ref.inviter);
+        db.prepare('UPDATE users SET sparks = sparks + ? WHERE id=?').run(REF_INVITED_BONUS, user.id);
+        amount += REF_INVITED_BONUS;
+      }
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    console.error('action failed', e);
+    return json(res, 500, { error: 'server_error' });
+  }
+
+  json(res, 200, {
+    ok: true,
+    correct: isQuiz ? !!correct : undefined,
+    gained: amount,
+    state: stateFor(getUser(user.id), day),
+  });
+}
+
+async function invoiceHandler(req, res) {
+  const body = await readBody(req);
+  const item = SHOP[String(body.item || '')];
+  if (!item) return json(res, 400, { error: 'unknown_item' });
+  if (!BOT_TOKEN) return json(res, 503, { error: 'bot_not_configured' });
+
+  const info = db.prepare('INSERT INTO orders(user_id, item, stars, status, payload, created_at) VALUES(?,?,?,?,?,?)')
+    .run(req.user.id, item.id, item.price, 'pending', 'pending', Date.now());
+  const orderId = Number(info.lastInsertRowid);
+  const payload = `order:${orderId}`;
+  db.prepare('UPDATE orders SET payload=? WHERE id=?').run(payload, orderId);
+
+  try {
+    const r = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/createInvoiceLink`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: item.title,
+        description: item.desc,
+        payload,
+        currency: 'XTR',
+        prices: [{ label: item.title, amount: item.price }],
+      }),
+    });
+    const j = await r.json();
+    if (!j.ok) {
+      db.prepare('DELETE FROM orders WHERE id=?').run(orderId);
+      return json(res, 502, { error: j.description || 'telegram_error' });
+    }
+    json(res, 200, { url: j.result });
+  } catch (e) {
+    db.prepare('DELETE FROM orders WHERE id=?').run(orderId);
+    console.error('invoice failed', e);
+    json(res, 502, { error: 'telegram_unreachable' });
+  }
+}
+
+async function redeemHandler(req, res) {
+  const body = await readBody(req);
+  const asset = String(body.asset || '');
+  if (!REDEEM_ASSETS.includes(asset)) return json(res, 400, { error: 'asset_not_supported' });
+  const user = getUser(req.user.id);
+  if (user.longest < REDEEM_MIN_STREAK) return json(res, 403, { error: 'milestone_locked' });
+  if (user.sparks < MIN_REDEEM) return json(res, 400, { error: 'not_enough_sparks' });
+  try {
+    db.exec('BEGIN');
+    db.prepare('UPDATE users SET sparks = sparks - ? WHERE id=?').run(MIN_REDEEM, user.id);
+    db.prepare('INSERT INTO redemptions(user_id, sparks, asset, created_at) VALUES(?,?,?,?)')
+      .run(user.id, MIN_REDEEM, asset, Date.now());
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    console.error('redeem failed', e);
+    return json(res, 500, { error: 'server_error' });
+  }
+  json(res, 200, { ok: true, state: stateFor(getUser(user.id), dayOf()) });
+}
+
+async function webhookHandler(req, res) {
+  if (WEBHOOK_SECRET && req.headers['x-telegram-bot-api-secret-token'] !== WEBHOOK_SECRET) {
+    return send(res, 401);
+  }
+  const upd = await readBody(req);
+
+  if (upd.pre_checkout_query) {
+    fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerPreCheckoutQuery`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pre_checkout_query_id: upd.pre_checkout_query.id, ok: true }),
+    }).catch(() => {});
+  }
+
+  const sp = upd.message?.successful_payment;
+  if (sp) {
+    const orderId = Number(String(sp.invoice_payload || '').replace(/^order:/, ''));
+    const order = db.prepare('SELECT * FROM orders WHERE id=?').get(orderId);
+    if (order && order.status === 'pending') {
+      try {
+        db.exec('BEGIN');
+        db.prepare('UPDATE orders SET status=?, charge_id=? WHERE id=?')
+          .run('paid', sp.telegram_payment_charge_id || null, orderId);
+        if (order.item === 'freeze') {
+          db.prepare('UPDATE users SET freezes = freezes + 1 WHERE id=?').run(order.user_id);
+        } else if (order.item === 'boost') {
+          db.prepare('UPDATE users SET boost_until = MAX(boost_until, ?) + ? WHERE id=?')
+            .run(Date.now(), 86400_000, order.user_id);
+        }
+        db.exec('COMMIT');
+      } catch (e) {
+        try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+        console.error('payment grant failed', e);
+        return send(res, 500);
+      }
+    }
+  }
+  send(res, 200);
+}
+
+// ---------- plumbing ----------
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+};
+
+const PUB = path.join(ROOT, '..', 'public');
+
+function json(res, status, data) {
+  const buf = Buffer.from(JSON.stringify(data));
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': buf.length });
+  res.end(buf);
+}
+
+function send(res, status) {
+  const buf = Buffer.from(status === 200 ? 'ok' : 'error');
+  res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'content-length': buf.length });
+  res.end(buf);
+}
+
+function readBody(req, limit = 100_000) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) { reject(new Error('too_large')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (!chunks.length) return resolve({});
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+      catch { reject(new Error('bad_json')); }
+    });
+    req.on('error', reject);
+  });
+}
+
+const AUTHED = {
+  'GET /api/state': stateHandler,
+  'POST /api/action': actionHandler,
+  'POST /api/invoice': invoiceHandler,
+  'POST /api/redeem': redeemHandler,
+};
+
+async function handler(req, res) {
+  const url = new URL(req.url, 'http://localhost');
+  const key = `${req.method} ${url.pathname}`;
+
+  try {
+    if (key === 'GET /api/health') return json(res, 200, { ok: true });
+    if (key === 'POST /api/telegram/webhook') return await webhookHandler(req, res);
+
+    const fn = AUTHED[key];
+    if (fn) {
+      const user = authenticate(req);
+      if (!user) return json(res, 401, { error: 'unauthorized' });
+      req.user = user;
+      return await fn(req, res);
+    }
+
+    if (url.pathname.startsWith('/api/')) return json(res, 404, { error: 'not_found' });
+
+    if (req.method === 'GET') {
+      const rel = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+      const file = path.resolve(PUB, rel);
+      if (file.startsWith(PUB + path.sep) && fs.existsSync(file) && fs.statSync(file).isFile()) {
+        res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
+        fs.createReadStream(file).pipe(res);
+        return;
+      }
+      const index = path.join(PUB, 'index.html');
+      if (fs.existsSync(index)) {
+        res.writeHead(200, { 'content-type': MIME['.html'] });
+        fs.createReadStream(index).pipe(res);
+        return;
+      }
+    }
+    send(res, 404);
+  } catch (e) {
+    console.error('request failed', e);
+    if (!res.headersSent) json(res, e.message === 'bad_json' ? 400 : 500, { error: e.message === 'bad_json' ? 'bad_json' : 'server_error' });
+  }
+}
+
+http.createServer(handler).listen(PORT, () => {
+  console.log(`sparks app listening on :${PORT}`);
+});
