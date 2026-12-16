@@ -2,9 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { tg } from './tg.js';
 import { api } from './api.js';
 
+const fmtTime = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+
 const TABS = [
   { id: 'tasks', label: 'Задания' },
-  { id: 'rates', label: 'Курсы' },
+  { id: 'journal', label: 'Ежедневник' },
+  { id: 'rates', label: 'Валюты' },
   { id: 'shop', label: 'Магазин' },
   { id: 'webinars', label: 'Вебинары' },
   { id: 'season', label: 'Сезон' },
@@ -17,6 +20,8 @@ export default function App() {
   const [msg, setMsg] = useState('');
   const [rates, setRates] = useState(null);
   const [ratesBusy, setRatesBusy] = useState(false);
+  const [now, setNow] = useState(Date.now());
+  const [page, setPage] = useState(0);
 
   const startApp = useMemo(() => {
     const p = new URLSearchParams(location.search);
@@ -34,6 +39,11 @@ export default function App() {
   }, [startApp]);
 
   useEffect(() => { refresh(); }, [refresh]);
+
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
 
   const loadRates = useCallback(async (force) => {
     setRatesBusy(true);
@@ -57,10 +67,11 @@ export default function App() {
     try {
       const r = await api('/api/action', { method: 'POST', body: JSON.stringify(body) });
       setState(r.state);
-      if (body.kind === 'quiz') setMsg(r.correct ? `Верно! +${r.gained} искр` : 'Неверно. Попробуй завтра');
+      if (r.started) setMsg('Таймер запущен ⏱');
+      else if (body.kind === 'quiz') setMsg(r.correct ? `Верно! +${r.gained} искр` : 'Неверно. Попробуй завтра');
       else setMsg(`+${r.gained} искр`);
     } catch (e) {
-      setMsg(e.message);
+      setMsg(e.message === 'not_ready' ? 'Время ещё не вышло' : e.message);
     } finally {
       setBusy(false);
     }
@@ -169,17 +180,25 @@ export default function App() {
 
       {tab === 'tasks' && (
         <div className="list">
-          {state.tasks.map((t) => (
-            <div className="card row" key={t.kind}>
-              <div>
-                <div className="title">{t.title}</div>
-                <div className="sub">+{t.reward} искр</div>
+          {state.tasks.map((t) => {
+            const timed = !!t.duration;
+            const left = t.started_at ? Math.max(0, Math.ceil((t.started_at + (t.duration || 0) * 1000 - now) / 1000)) : 0;
+            return (
+              <div className="card row" key={t.kind}>
+                <div>
+                  <div className="title">{t.title}</div>
+                  <div className="sub">+{t.reward} искр</div>
+                </div>
+                {t.done
+                  ? <span className="done">Готово ✓</span>
+                  : timed && t.started_at && left > 0
+                    ? <span className="done">⏱ {fmtTime(left)}</span>
+                    : <button disabled={busy} onClick={() => act({ kind: t.kind })}>
+                        {timed ? (t.started_at ? 'Забрать награду' : 'Начать') : 'Выполнить'}
+                      </button>}
               </div>
-              {t.done
-                ? <span className="done">Готово ✓</span>
-                : <button disabled={busy} onClick={() => act({ kind: t.kind })}>Выполнить</button>}
-            </div>
-          ))}
+            );
+          })}
           <div className="card">
             <div className="title">Викторина дня</div>
             <div className="sub">{state.quiz.question}</div>
@@ -207,6 +226,31 @@ export default function App() {
               )}
             </div>
           ))}
+        </div>
+      )}
+
+      {tab === 'journal' && (
+        <div className="list">
+          {state.courses.length === 0 ? (
+            <div className="card"><div className="sub">Бесплатные курсы появятся позже.</div></div>
+          ) : (() => {
+            const i = Math.min(page, state.courses.length - 1);
+            const c = state.courses[i];
+            return (
+              <>
+                <div className="card">
+                  <div className="title">{c.title}</div>
+                  {c.day && <div className="sub">🗓 {c.day}</div>}
+                  <div className="sub" style={{ whiteSpace: 'pre-wrap' }}>{c.body}</div>
+                </div>
+                <div className="row">
+                  <button disabled={i <= 0} onClick={() => setPage(i - 1)}>← Назад</button>
+                  <span className="done">{i + 1} / {state.courses.length}</span>
+                  <button disabled={i >= state.courses.length - 1} onClick={() => setPage(i + 1)}>Далее →</button>
+                </div>
+              </>
+            );
+          })()}
         </div>
       )}
 

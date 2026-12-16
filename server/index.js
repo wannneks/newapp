@@ -103,6 +103,21 @@ CREATE TABLE IF NOT EXISTS sub_done (
   done_at INTEGER NOT NULL,
   PRIMARY KEY (user_id, sub_id)
 );
+CREATE TABLE IF NOT EXISTS task_timers (
+  user_id INTEGER NOT NULL,
+  day TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, day, kind)
+);
+CREATE TABLE IF NOT EXISTS courses (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  day TEXT NOT NULL DEFAULT '',
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
 `);
 
 // ---------- time helpers (day boundary uses TZ_OFFSET_HOURS) ----------
@@ -113,9 +128,7 @@ const dayIndex = (d) => Math.floor(Date.parse(`${d}T00:00:00Z`) / 86400_000);
 // ---------- game config ----------
 const TASKS = [
   { kind: 'checkin', title: 'Ежедневный чекин', reward: 10 },
-  { kind: 'sport', title: 'Спорт 20 минут', reward: 15 },
-  { kind: 'study', title: 'Учёба / работа 30 минут', reward: 15 },
-  { kind: 'read', title: 'Статья о крипте', reward: 20 },
+  { kind: 'study', title: 'Учёба / работа 30 минут', reward: 15, duration: 30 * 60 },
 ];
 
 const QUIZ = [
@@ -221,6 +234,8 @@ function stateFor(user, day) {
   const done = Object.fromEntries(acts.map((a) => [a.kind, a.value]));
   const quiz = quizFor(day);
   const pending = db.prepare("SELECT COUNT(*) AS n FROM redemptions WHERE user_id = ? AND status = 'pending'").get(user.id).n;
+  const timers = db.prepare('SELECT kind, started_at FROM task_timers WHERE user_id = ? AND day = ?').all(user.id, day);
+  const started = Object.fromEntries(timers.map((t) => [t.kind, t.started_at]));
   return {
     day,
     user: {
@@ -234,7 +249,7 @@ function stateFor(user, day) {
       boost_until: user.boost_until,
       level: Math.floor(user.longest / 7) + 1,
     },
-    tasks: TASKS.map((t) => ({ ...t, done: t.kind in done })),
+    tasks: TASKS.map((t) => ({ ...t, done: t.kind in done, started_at: started[t.kind] || null })),
     quiz: { question: quiz.q, options: quiz.options, done: 'quiz' in done, correct: done.quiz === 1 },
     shop: Object.values(SHOP),
     redeem: {
@@ -245,6 +260,7 @@ function stateFor(user, day) {
       pending,
       assets: REDEEM_ASSETS,
     },
+    courses: db.prepare('SELECT id, title, body, day FROM courses WHERE active = 1 ORDER BY id DESC').all(),
     subs: db.prepare(`SELECT s.id, s.title, s.link, s.reward,
         (SELECT 1 FROM sub_done d WHERE d.user_id = ? AND d.sub_id = s.id) AS done
       FROM subs s WHERE s.active = 1 ORDER BY s.id DESC`).all(user.id).map((s) => ({
@@ -292,6 +308,23 @@ async function actionHandler(req, res) {
 
   if (db.prepare('SELECT 1 AS x FROM actions WHERE user_id=? AND day=? AND kind=?').get(user.id, day, kind)) {
     return json(res, 409, { error: 'already_done' });
+  }
+
+  if (task && task.duration) {
+    const timer = db.prepare('SELECT started_at FROM task_timers WHERE user_id=? AND day=? AND kind=?').get(user.id, day, kind);
+    if (!timer) {
+      db.prepare('INSERT OR IGNORE INTO task_timers(user_id, day, kind, started_at) VALUES(?,?,?,?)')
+        .run(user.id, day, kind, Date.now());
+      return json(res, 200, { ok: true, started: true, state: stateFor(getUser(user.id), day) });
+    }
+    const readyAt = timer.started_at + task.duration * 1000;
+    if (Date.now() < readyAt) {
+      return json(res, 409, {
+        error: 'not_ready',
+        remaining: Math.ceil((readyAt - Date.now()) / 1000),
+        state: stateFor(getUser(user.id), day),
+      });
+    }
   }
 
   let base = 0, correct = 0;
@@ -710,6 +743,29 @@ async function adminApi(req, res, url) {
     const b = await readBody(req);
     db.prepare('DELETE FROM subs WHERE id=?').run(Number(b.id));
     return json(res, 200, { ok: true, subs: subList() });
+  }
+
+  const courseList = () => db.prepare('SELECT * FROM courses ORDER BY id DESC').all();
+  if (url.pathname === '/api/admin/courses' && req.method === 'GET') {
+    return json(res, 200, { courses: courseList() });
+  }
+  if (url.pathname === '/api/admin/courses/save' && req.method === 'POST') {
+    const b = await readBody(req);
+    const title = String(b.title || '').trim();
+    if (!title) return json(res, 400, { error: 'title_required' });
+    const vals = [title, String(b.body || ''), String(b.day || ''), b.active === 0 || b.active === false ? 0 : 1];
+    if (b.id) {
+      db.prepare('UPDATE courses SET title=?, body=?, day=?, active=? WHERE id=?').run(...vals, Number(b.id));
+    } else {
+      db.prepare('INSERT INTO courses(title, body, day, active, created_at) VALUES(?,?,?,?,?)')
+        .run(...vals, Date.now());
+    }
+    return json(res, 200, { ok: true, courses: courseList() });
+  }
+  if (url.pathname === '/api/admin/courses/delete' && req.method === 'POST') {
+    const b = await readBody(req);
+    db.prepare('DELETE FROM courses WHERE id=?').run(Number(b.id));
+    return json(res, 200, { ok: true, courses: courseList() });
   }
 
   return json(res, 404, { error: 'not_found' });

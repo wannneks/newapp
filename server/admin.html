@@ -49,11 +49,23 @@
   </form>
   <div id="sublist"></div>
 
+  <h2>Ежедневник (бесплатные курсы)</h2>
+  <form id="courseform" onsubmit="saveCourse(event)">
+    <input type="hidden" name="id">
+    <label>Заголовок</label><input name="title" placeholder="Курс на сегодня" required>
+    <label>Дата / подпись</label><input name="day" placeholder="Например: 17 декабря">
+    <label>Текст курса</label><textarea name="body" rows="8"></textarea>
+    <button type="submit">Сохранить курс</button>
+    <button type="button" onclick="resetCourse()" style="background:#555">Очистить</button>
+  </form>
+  <div id="courselist"></div>
+
   <p><button onclick="logout()" style="background:#555">Выйти</button></p>
 </div>
 <script>
 let items = [];
 let subs = [];
+let courses = [];
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 async function call(path, body) {
   const r = await fetch(path, {
@@ -86,9 +98,57 @@ async function show() {
         </div>
       </div>`).join('') || '<p>Пока пусто.</p>';
     await showSubs();
+    await showCourses();
   } catch (e) {
     alert('Ошибка: ' + e.message);
   }
+}
+async function showCourses() {
+  const d = await call('/api/admin/courses');
+  courses = d.courses || [];
+  document.getElementById('courselist').innerHTML = courses.map((c) => `
+    <div class="card">
+      <b>${esc(c.title)}</b> <span style="color:#99a">· id ${c.id}</span>
+      <div style="font-size:12px;color:#99a">${esc(c.day)}</div>
+      <div style="font-size:13px;white-space:pre-wrap">${esc(c.body)}</div>
+      <div style="margin-top:6px">
+        <button onclick="editCourse(${c.id})">Изменить</button>
+        <button onclick="delCourse(${c.id})" style="background:#b33">Удалить</button>
+      </div>
+    </div>`).join('') || '<p>Пока пусто.</p>';
+}
+function editCourse(id) {
+  const c = courses.find((x) => x.id === id);
+  if (!c) return;
+  const f = document.getElementById('courseform');
+  ['id', 'title', 'day', 'body'].forEach((k) => { f.elements[k].value = c[k] == null ? '' : c[k]; });
+  f.scrollIntoView();
+}
+function resetCourse() {
+  const f = document.getElementById('courseform');
+  f.reset();
+  f.elements.id.value = '';
+}
+async function saveCourse(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  try {
+    await call('/api/admin/courses/save', {
+      id: f.get('id') || undefined,
+      title: f.get('title'),
+      day: f.get('day'),
+      body: f.get('body'),
+    });
+    resetCourse();
+    await showCourses();
+  } catch (err) {
+    alert('Ошибка: ' + err.message);
+  }
+}
+async function delCourse(id) {
+  if (!confirm('Удалить курс?')) return;
+  try { await call('/api/admin/courses/delete', { id }); await showCourses(); }
+  catch (err) { alert('Ошибка: ' + err.message); }
 }
 async function showSubs() {
   const d = await call('/api/admin/subs');
