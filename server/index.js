@@ -366,6 +366,73 @@ async function redeemHandler(req, res) {
   json(res, 200, { ok: true, state: stateFor(getUser(user.id), dayOf()) });
 }
 
+const RATE_CODES = {
+  USD: 'Доллар США',
+  EUR: 'Евро',
+  GBP: 'Фунт стерлингов',
+  CNY: 'Китайский юань',
+  JPY: 'Японская иена',
+  CHF: 'Швейцарский франк',
+  TRY: 'Турецкая лира',
+  KZT: 'Казахстанский тенге',
+};
+let ratesCache = { ts: 0, data: null };
+
+async function loadRatesUpstream() {
+  try {
+    const r = await fetch('https://open.er-api.com/v6/latest/USD', {
+      headers: { 'user-agent': 'sparks-app/1.0' },
+      signal: AbortSignal.timeout(8000),
+    });
+    const j = await r.json();
+    if (j && j.result === 'success' && j.rates && j.rates.RUB) {
+      const pairs = Object.entries(RATE_CODES)
+        .filter(([code]) => j.rates[code])
+        .map(([code, name]) => ({ code, name, value: Math.round((j.rates.RUB / j.rates[code]) * 100) / 100 }));
+      return { source: 'open.er-api', date: j.time_last_update_utc || '', updatedAt: Date.now(), pairs };
+    }
+  } catch (e) {
+    console.warn('[rates] open.er-api failed:', e.message);
+  }
+
+  const r = await fetch('https://www.cbr.ru/scripts/XML_daily.asp', {
+    headers: { 'user-agent': 'sparks-app/1.0' },
+    signal: AbortSignal.timeout(8000),
+  });
+  const xml = await r.text();
+  const date = (xml.match(/<ValCurs[^>]*Date="([^"]+)"/) || [])[1] || '';
+  const found = {};
+  for (const m of xml.matchAll(/<Valute[^>]*>([\s\S]*?)<\/Valute>/g)) {
+    const b = m[1];
+    const code = (b.match(/<CharCode>([^<]+)<\/CharCode>/) || [])[1];
+    const nominal = Number((b.match(/<Nominal>([^<]+)<\/Nominal>/) || [])[1]);
+    const val = Number(((b.match(/<Value>([^<]+)<\/Value>/) || [])[1] || '').replace(',', '.'));
+    if (code && nominal && val) found[code] = val / nominal;
+  }
+  const pairs = Object.entries(RATE_CODES)
+    .filter(([code]) => found[code])
+    .map(([code, name]) => ({ code, name, value: Math.round(found[code] * 100) / 100 }));
+  if (!pairs.length) throw new Error('rates_empty');
+  return { source: 'cbr', date, updatedAt: Date.now(), pairs };
+}
+
+async function getRates(force) {
+  if (!force && ratesCache.data && Date.now() - ratesCache.ts < 30 * 60 * 1000) return ratesCache.data;
+  const data = await loadRatesUpstream();
+  ratesCache = { ts: Date.now(), data };
+  return data;
+}
+
+async function ratesHandler(req, res) {
+  const force = new URL(req.url, 'http://localhost').searchParams.get('refresh') === '1';
+  try {
+    json(res, 200, await getRates(force));
+  } catch (e) {
+    console.warn('[rates] failed:', e.message);
+    json(res, 502, { error: 'rates_unavailable' });
+  }
+}
+
 async function webhookHandler(req, res) {
   if (WEBHOOK_SECRET && req.headers['x-telegram-bot-api-secret-token'] !== WEBHOOK_SECRET) {
     return send(res, 401);
@@ -500,6 +567,7 @@ function readBody(req, limit = 100_000) {
 
 const AUTHED = {
   'GET /api/state': stateHandler,
+  'GET /api/rates': ratesHandler,
   'POST /api/action': actionHandler,
   'POST /api/invoice': invoiceHandler,
   'POST /api/redeem': redeemHandler,

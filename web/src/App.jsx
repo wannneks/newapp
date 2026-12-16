@@ -4,6 +4,7 @@ import { api } from './api.js';
 
 const TABS = [
   { id: 'tasks', label: 'Задания' },
+  { id: 'rates', label: 'Курсы' },
   { id: 'shop', label: 'Магазин' },
   { id: 'season', label: 'Сезон' },
 ];
@@ -13,6 +14,8 @@ export default function App() {
   const [tab, setTab] = useState('tasks');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
+  const [rates, setRates] = useState(null);
+  const [ratesBusy, setRatesBusy] = useState(false);
 
   const startApp = useMemo(() => {
     const p = new URLSearchParams(location.search);
@@ -30,6 +33,21 @@ export default function App() {
   }, [startApp]);
 
   useEffect(() => { refresh(); }, [refresh]);
+
+  const loadRates = useCallback(async (force) => {
+    setRatesBusy(true);
+    try {
+      setRates(await api(`/api/rates${force ? '?refresh=1' : ''}`));
+    } catch (e) {
+      setMsg(e.message === 'rates_unavailable' ? 'Курсы сейчас недоступны, попробуйте позже' : e.message);
+    } finally {
+      setRatesBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab === 'rates' && !rates) loadRates(false);
+  }, [tab, rates, loadRates]);
 
   async function act(body) {
     if (busy) return;
@@ -150,6 +168,29 @@ export default function App() {
                 <button key={i} className="opt" disabled={busy} onClick={() => act({ kind: 'quiz', option: i })}>{opt}</button>
               ))}
           </div>
+        </div>
+      )}
+
+      {tab === 'rates' && (
+        <div className="list">
+          <div className="card">
+            <div className="title">Курсы валют к рублю</div>
+            <div className="sub">
+              {rates ? `Источник: ${rates.source === 'cbr' ? 'ЦБ РФ' : 'open.er-api.com'} · ${rates.date || 'сегодня'}` : 'Загрузка…'}
+            </div>
+            <button disabled={ratesBusy} onClick={() => loadRates(true)}>
+              {ratesBusy ? 'Обновляем…' : 'Обновить курс'}
+            </button>
+          </div>
+          {(rates?.pairs || []).map((p) => (
+            <div className="card row" key={p.code}>
+              <div>
+                <div className="title">{p.code}</div>
+                <div className="sub">{p.name}</div>
+              </div>
+              <div className="title">{p.value.toLocaleString('ru-RU')} ₽</div>
+            </div>
+          ))}
         </div>
       )}
 
