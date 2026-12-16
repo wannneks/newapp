@@ -152,6 +152,15 @@ function verifyInitData(initData, botToken) {
 
 const getUser = (id) => db.prepare('SELECT * FROM users WHERE id = ?').get(id);
 
+function awardReferral(invited, inviter) {
+  const info = db.prepare('INSERT OR IGNORE INTO referrals(invited, inviter, rewarded, created_at) VALUES(?,?,1,?)')
+    .run(invited, inviter, Date.now());
+  if (!info.changes) return false;
+  db.prepare('UPDATE users SET sparks = sparks + ? WHERE id=?').run(REF_INVITER_BONUS, inviter);
+  db.prepare('UPDATE users SET sparks = sparks + ? WHERE id=?').run(REF_INVITED_BONUS, invited);
+  return true;
+}
+
 function authenticate(req) {
   let tg = null;
   const dev = req.headers['x-dev-user'];
@@ -214,8 +223,7 @@ async function stateHandler(req, res) {
   if (m) {
     const inviter = Number(m[1]);
     if (inviter !== req.user.id && Number.isSafeInteger(inviter) && getUser(inviter)) {
-      db.prepare('INSERT OR IGNORE INTO referrals(invited, inviter, created_at) VALUES(?,?,?)')
-        .run(req.user.id, inviter, Date.now());
+      awardReferral(req.user.id, inviter);
     }
   }
   json(res, 200, stateFor(getUser(req.user.id), day));
@@ -380,8 +388,9 @@ async function webhookHandler(req, res) {
       if (ref) {
         const inviter = Number(ref[1]);
         if (inviter !== msg.from.id && getUser(inviter)) {
-          db.prepare('INSERT OR IGNORE INTO referrals(invited, inviter, created_at) VALUES(?,?,?)')
-            .run(msg.from.id, inviter, Date.now());
+          db.prepare('INSERT OR IGNORE INTO users(id, first_name, created_at) VALUES(?,?,?)')
+            .run(msg.from.id, msg.from.first_name || null, Date.now());
+          awardReferral(msg.from.id, inviter);
         }
       }
       const body = {

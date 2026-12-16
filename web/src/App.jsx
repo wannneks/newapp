@@ -93,12 +93,9 @@ export default function App() {
     return (
       <div className="wrap">
         <div className="empty">
-          {msg === 'unauthorized' ? (
-            <>
-              Открой приложение через Telegram. Для теста в браузере добавь в адрес ?dev=12345 (и DEV_AUTH=1 в .env).
-              <div className="sub">диагностика: initData {tg.initData.length} симв.</div>
-            </>
-          ) : `Загрузка… ${msg}`}
+          {msg === 'unauthorized'
+            ? 'Открой приложение через Telegram. Для теста в браузере добавь в адрес ?dev=12345 (и DEV_AUTH=1 в .env).'
+            : `Загрузка… ${msg}`}
         </div>
       </div>
     );

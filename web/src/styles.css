@@ -1,11 +1,14 @@
 :root {
-  --bg: var(--tg-theme-bg-color, #0f1115);
-  --card: var(--tg-theme-secondary-bg-color, #1a1d24);
-  --text: var(--tg-theme-text-color, #f2f4f8);
-  --hint: var(--tg-theme-hint-color, #8b93a1);
-  --accent: var(--tg-theme-button-color, #2ea6ff);
-  --accent-text: var(--tg-theme-button-text-color, #ffffff);
+  --bg: #0f1115;
+  --card: #1a1d24;
+  --text: #f2f4f8;
+  --hint: #8b93a1;
+  --accent: #2ea6ff;
+  --accent-text: #ffffff;
+  color-scheme: dark;
 }
+
+html, body { background: var(--bg); }
 
 * { box-sizing: border-box; }
 
