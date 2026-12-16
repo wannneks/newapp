@@ -12,6 +12,7 @@ const BOT_TOKEN = process.env.BOT_TOKEN || '';
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || '';
 const BOT_USERNAME = process.env.BOT_USERNAME || '';
 const APP_NAME = process.env.APP_NAME || 'app';
+const WEBAPP_URL = process.env.WEBAPP_URL || '';
 const DEV_AUTH = process.env.DEV_AUTH === '1';
 const PORT = Number(process.env.PORT || 8080);
 const OFF = Number(process.env.TZ_OFFSET_HOURS ?? 3) * 3600_000;
@@ -200,7 +201,7 @@ function stateFor(user, day) {
     },
     referral: {
       count: db.prepare('SELECT COUNT(*) AS n FROM referrals WHERE inviter = ?').get(user.id).n,
-      link: BOT_USERNAME ? `https://t.me/${BOT_USERNAME}/${APP_NAME}?startapp=ref_${user.id}` : '',
+      link: BOT_USERNAME ? `https://t.me/${BOT_USERNAME}?start=ref_${user.id}` : '',
     },
   };
 }
@@ -362,6 +363,31 @@ async function webhookHandler(req, res) {
     }).catch(() => {});
   }
 
+  const msg = upd.message;
+  if (msg && msg.text && msg.chat && msg.chat.type === 'private' && msg.from) {
+    const start = /^\/start(?:\s+(\S+))?/.exec(msg.text);
+    if (start) {
+      const ref = String(start[1] || '').match(/^ref_(\d+)$/);
+      if (ref) {
+        const inviter = Number(ref[1]);
+        if (inviter !== msg.from.id && getUser(inviter)) {
+          db.prepare('INSERT OR IGNORE INTO referrals(invited, inviter, created_at) VALUES(?,?,?)')
+            .run(msg.from.id, inviter, Date.now());
+        }
+      }
+      const body = {
+        chat_id: msg.chat.id,
+        text: ref
+          ? 'Тебя пригласили в «Искры». Открой приложение и сделай первый чекин: получишь +25 искр, а пригласивший — +50.'
+          : 'Привет! Это «Искры» — копилка привычек. Выполняй задания, копи серию и зарабатывай искры.',
+      };
+      if (WEBAPP_URL) {
+        body.reply_markup = { inline_keyboard: [[{ text: 'Открыть приложение', web_app: { url: WEBAPP_URL } }]] };
+      }
+      await tgCall('sendMessage', body);
+    }
+  }
+
   const sp = upd.message?.successful_payment;
   if (sp) {
     const orderId = Number(String(sp.invoice_payload || '').replace(/^order:/, ''));
@@ -413,6 +439,23 @@ function send(res, status) {
   const buf = Buffer.from(status === 200 ? 'ok' : 'error');
   res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'content-length': buf.length });
   res.end(buf);
+}
+
+async function tgCall(method, payload) {
+  if (!BOT_TOKEN) return null;
+  try {
+    const r = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/${method}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const j = await r.json().catch(() => null);
+    if (j && !j.ok) console.warn('[tg]', method, j.description);
+    return j;
+  } catch (e) {
+    console.warn('[tg]', method, 'failed', e.message);
+    return null;
+  }
 }
 
 function readBody(req, limit = 100_000) {

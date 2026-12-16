@@ -182,6 +182,9 @@ export default function App() {
             <div className="sub">
               Приглашено: {state.referral.count}. За друга, который сделает чекин: +50 искр тебе, +25 ему.
             </div>
+            <div className="sub">
+              Ссылка открывает чат с ботом — он пришлёт кнопку «Открыть приложение».
+            </div>
             {refLink
               ? <button disabled={busy} onClick={() => tg.openTelegramLink(`https://t.me/share/url?url=${encodeURIComponent(refLink)}&text=${encodeURIComponent('Копи привычки и собирай искры 🔥')}`)}>Позвать друга</button>
               : <div className="sub">Ссылка появится после настройки BOT_USERNAME.</div>}
