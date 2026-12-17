@@ -287,7 +287,7 @@ function stateFor(user, day) {
     },
     courses: db.prepare('SELECT id, title, body, day FROM courses WHERE active = 1 ORDER BY id DESC').all(),
     about: aboutText(),
-    wallet: { discount: walletDiscount(), topupAmounts: TOPUP_AMOUNTS },
+    wallet: { discount: walletDiscount(), topupAmounts: TOPUP_AMOUNTS, topupMin: 10, topupMax: 10000 },
     subs: db.prepare(`SELECT s.id, s.title, s.link, s.reward,
         (SELECT 1 FROM sub_done d WHERE d.user_id = ? AND d.sub_id = s.id) AS done
       FROM subs s WHERE s.active = 1 ORDER BY s.id DESC`).all(user.id).map((s) => ({
@@ -426,7 +426,7 @@ async function invoiceHandler(req, res) {
   }
   if (!item && requested.startsWith('topup:')) {
     const amount = Number(requested.slice(6));
-    if (TOPUP_AMOUNTS.includes(amount)) {
+    if (Number.isInteger(amount) && amount >= 10 && amount <= 10000) {
       item = { id: requested, title: 'Пополнение баланса', desc: `+${amount} на внутренний баланс`, price: amount };
     }
   }
@@ -847,7 +847,7 @@ function grantItem(userId, itemId) {
       .run(userId, Number(itemId.slice(8)), Date.now());
   } else if (itemId.startsWith('topup:')) {
     const amount = Number(itemId.slice(6));
-    if (TOPUP_AMOUNTS.includes(amount)) {
+    if (Number.isInteger(amount) && amount >= 10 && amount <= 10000) {
       db.prepare('UPDATE users SET balance = balance + ? WHERE id=?').run(amount, userId);
     }
   }

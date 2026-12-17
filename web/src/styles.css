@@ -28,7 +28,9 @@ body {
   margin-bottom: 12px;
 }
 
-.hero-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; font-weight: 600; }
+.hero-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; font-weight: 600; }
+.balance { margin-bottom: 12px; font-size: 14px; color: var(--hint); cursor: pointer; }
+.balance b { color: var(--text); }
 .who { font-size: 16px; }
 .lvl { font-size: 12px; color: var(--hint); }
 

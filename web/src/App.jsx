@@ -22,6 +22,7 @@ const fmtPrice = (v, cur) => {
 };
 
 const discounted = (price, discount) => Math.ceil((Number(price) * (100 - (Number(discount) || 0))) / 100);
+const STAR_USD = 0.013;
 
 function MarketChart({ points, prevClose, up }) {
   if (!points || points.length < 2) return null;
@@ -82,6 +83,10 @@ export default function App() {
   const [market, setMarket] = useState(null);
   const [marketSym, setMarketSym] = useState('^GSPC');
   const [marketBusy, setMarketBusy] = useState(false);
+  const [walletCur, setWalletCur] = useState(() => {
+    try { return localStorage.getItem('walletCur') || 'STAR'; } catch { return 'STAR'; }
+  });
+  const [topupCustom, setTopupCustom] = useState('');
 
   const startApp = useMemo(() => {
     const p = new URLSearchParams(location.search);
@@ -117,8 +122,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (tab === 'rates' && !rates) loadRates(false);
-  }, [tab, rates, loadRates]);
+    loadRates(false);
+  }, [loadRates]);
 
   const loadMarket = useCallback(async (sym, force) => {
     setMarketBusy(true);
@@ -250,6 +255,13 @@ export default function App() {
   const u = state.user;
   const boosted = u.boost_until > Date.now();
   const refLink = state.referral.link;
+  const usdRub = Number(rates?.pairs?.find((p) => p.code === 'USD')?.value) || 83;
+  const inCur = (bal, cur) => cur === 'RUB'
+    ? `${Math.round((bal || 0) * STAR_USD * usdRub).toLocaleString('ru-RU')} ₽`
+    : cur === 'USD'
+      ? `$${((bal || 0) * STAR_USD).toFixed(2)}`
+      : `${bal || 0} ⭐`;
+  const altCur = walletCur === 'STAR' ? 'RUB' : 'STAR';
 
   return (
     <div className="wrap">
@@ -257,6 +269,9 @@ export default function App() {
         <div className="hero-top">
           <span className="who">Привет, {u.first_name || 'друг'} 👋</span>
           <span className="lvl">Ур. {u.level}</span>
+        </div>
+        <div className="balance" onClick={() => setTab('wallet')}>
+          Баланс: <b>{inCur(u.balance || 0, walletCur)}</b> <span>≈ {inCur(u.balance || 0, altCur)}</span>
         </div>
         <div className="stats">
           <div className="stat"><b>{u.streak}</b><span>серия 🔥</span></div>
@@ -447,9 +462,23 @@ export default function App() {
         <div className="list">
           <div className="card">
             <div className="title">Кошелёк</div>
-            <div className="sub">Баланс: <span style={{ color: 'var(--text)', fontWeight: 600 }}>{u.balance} ⭐</span></div>
+            <div className="sub">Баланс: <span style={{ color: 'var(--text)', fontWeight: 600 }}>{inCur(u.balance || 0, walletCur)}</span></div>
+            <div className="sub">В других валютах: {inCur(u.balance || 0, altCur)}</div>
+            <div className="sub">Курс условный: 1 ⭐ ≈ $0.013. Баланс внутренний.</div>
             <div className="sub">Скидка при оплате с баланса: {state.wallet.discount}%</div>
-            <div className="sub">Внутренний баланс: пополняется через Telegram Stars, не выводится и не переводится.</div>
+            <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
+              {[['STAR', '⭐'], ['RUB', '₽'], ['USD', '$']].map(([id, label]) => (
+                <button
+                  key={id}
+                  className={walletCur === id ? 'chip active' : 'chip'}
+                  onClick={() => {
+                    setWalletCur(id);
+                    try { localStorage.setItem('walletCur', id); } catch { /* ignore */ }
+                  }}
+                >{label}</button>
+              ))}
+            </div>
+            <div className="sub">Баланс показывается в выбранной валюте. Вывод и обмен на реальные деньги невозможны.</div>
           </div>
           <div className="card">
             <div className="title">Пополнить баланс</div>
@@ -458,6 +487,29 @@ export default function App() {
                 <button key={a} disabled={busy} onClick={() => buy(`topup:${a}`)}>{a} ⭐</button>
               ))}
             </div>
+            <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+              <input
+                type="number"
+                min={state.wallet.topupMin}
+                max={state.wallet.topupMax}
+                value={topupCustom}
+                onChange={(e) => setTopupCustom(e.target.value)}
+                placeholder="Своя сумма, ⭐"
+                style={{ flex: 1, minWidth: 0, background: '#0f1115', color: 'var(--text)', border: '1px solid #2a2f3a', borderRadius: 10, padding: '9px 10px', fontSize: 13 }}
+              />
+              <button
+                disabled={busy}
+                onClick={() => {
+                  const n = Number(topupCustom);
+                  if (!Number.isInteger(n) || n < state.wallet.topupMin || n > state.wallet.topupMax) {
+                    setMsg(`Сумма от ${state.wallet.topupMin} до ${state.wallet.topupMax} ⭐`);
+                    return;
+                  }
+                  buy(`topup:${n}`);
+                }}
+              >Пополнить</button>
+            </div>
+            <div className="sub">Любое целое число от {state.wallet.topupMin} до {state.wallet.topupMax} ⭐.</div>
           </div>
         </div>
       )}
