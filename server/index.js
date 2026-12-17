@@ -498,7 +498,26 @@ const CRYPTO = {
 const CRYPTO_NAMES = { BTC: 'Bitcoin', ETH: 'Ethereum', SOL: 'Solana', TON: 'Toncoin' };
 let ratesCache = { ts: 0, data: null };
 
+async function loadTonPrice() {
+  try {
+    const r = await fetch('https://tonapi.io/v2/rates?tokens=ton&currencies=usd,rub', {
+      headers: { 'user-agent': 'sparks-app/1.0', accept: 'application/json' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) console.warn('[rates] tonapi status', r.status);
+    const j = await r.json();
+    const p = j && j.rates && j.rates.TON && j.rates.TON.prices;
+    if (p && Number(p.USD)) {
+      return { code: 'TON', name: 'Toncoin', usd: Number(p.USD), rub: Number(p.RUB) || 0 };
+    }
+  } catch (e) {
+    console.warn('[rates] tonapi failed:', e.message);
+  }
+  return null;
+}
+
 async function loadCrypto(usdRub) {
+  let list = [];
   try {
     const ids = Object.keys(CRYPTO).join(',');
     const r = await fetch(`https://api.coingecko.com/api/v3/simple/price?ids=${ids}&vs_currencies=usd,rub`, {
@@ -507,32 +526,41 @@ async function loadCrypto(usdRub) {
     });
     if (!r.ok) console.warn('[rates] coingecko status', r.status);
     const j = await r.json();
-    const list = Object.entries(CRYPTO)
+    list = Object.entries(CRYPTO)
       .map(([id, code]) => ({ code, name: CRYPTO_NAMES[code], usd: j[id] && j[id].usd, rub: j[id] && j[id].rub }))
       .filter((c) => c.usd);
-    if (list.length) return list;
   } catch (e) {
     console.warn('[rates] coingecko failed:', e.message);
   }
 
-  try {
-    const symbols = { BTC: 'BTCUSDT', ETH: 'ETHUSDT', SOL: 'SOLUSDT', TON: 'TONUSDT' };
-    const entries = await Promise.all(Object.entries(symbols).map(async ([code, sym]) => {
-      const r = await fetch(`https://api.binance.com/api/v3/ticker/price?symbol=${sym}`, {
-        headers: { 'user-agent': 'sparks-app/1.0' },
-        signal: AbortSignal.timeout(8000),
-      });
-      const j = await r.json();
-      const usd = Number(j.price);
-      if (!Number.isFinite(usd) || usd <= 0) return null;
-      return { code, name: CRYPTO_NAMES[code], usd, rub: usdRub ? Math.round(usd * usdRub * 100) / 100 : 0 };
-    }));
-    const list = entries.filter(Boolean);
-    if (list.length) return list;
-  } catch (e) {
-    console.warn('[rates] binance failed:', e.message);
+  if (!list.length) {
+    try {
+      const symbols = { BTC: 'BTCUSDT', ETH: 'ETHUSDT', SOL: 'SOLUSDT' };
+      const entries = await Promise.all(Object.entries(symbols).map(async ([code, sym]) => {
+        const r = await fetch(`https://api.binance.com/api/v3/ticker/price?symbol=${sym}`, {
+          headers: { 'user-agent': 'sparks-app/1.0' },
+          signal: AbortSignal.timeout(8000),
+        });
+        const j = await r.json();
+        const usd = Number(j.price);
+        if (!Number.isFinite(usd) || usd <= 0) return null;
+        return { code, name: CRYPTO_NAMES[code], usd, rub: usdRub ? Math.round(usd * usdRub * 100) / 100 : 0 };
+      }));
+      list = entries.filter(Boolean);
+    } catch (e) {
+      console.warn('[rates] binance failed:', e.message);
+    }
   }
-  return [];
+
+  if (!list.some((c) => c.code === 'TON')) {
+    const ton = await loadTonPrice();
+    if (ton) {
+      if (!ton.rub && usdRub) ton.rub = Math.round(ton.usd * usdRub * 100) / 100;
+      list.push(ton);
+    }
+  }
+
+  return list;
 }
 
 async function loadRatesUpstream() {
