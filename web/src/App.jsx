@@ -4,7 +4,36 @@ import { api } from './api.js';
 
 const fmtTime = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
 
+const MARKET_SYMBOLS = [
+  { symbol: '^GSPC', label: 'S&P 500' },
+  { symbol: '^IXIC', label: 'NASDAQ' },
+  { symbol: '^DJI', label: 'Dow Jones' },
+  { symbol: 'AAPL', label: 'Apple' },
+  { symbol: 'TSLA', label: 'Tesla' },
+  { symbol: 'NVDA', label: 'Nvidia' },
+  { symbol: 'BTC-USD', label: 'Bitcoin' },
+  { symbol: 'ETH-USD', label: 'Ethereum' },
+];
+
+const fmtPrice = (v, cur) => {
+  const n = Number(v);
+  const s = n.toLocaleString('ru-RU', { maximumFractionDigits: n < 1 ? 4 : 2 });
+  return cur === 'RUB' ? `${s} ₽` : `$${s}`;
+};
+
+const chartPoints = (pts) => {
+  if (!pts || pts.length < 2) return '';
+  const w = 320, h = 140, pad = 6;
+  const ys = pts.map((p) => p[1]);
+  const min = Math.min(...ys), max = Math.max(...ys);
+  const span = max - min || 1;
+  return pts
+    .map((p, i) => `${((i / (pts.length - 1)) * w).toFixed(1)},${(h - pad - ((p[1] - min) / span) * (h - pad * 2)).toFixed(1)}`)
+    .join(' ');
+};
+
 const TABS = [
+  { id: 'home', label: 'Главная' },
   { id: 'tasks', label: 'Задания' },
   { id: 'journal', label: 'Ежедневник' },
   { id: 'rates', label: 'Курсы' },
@@ -15,13 +44,16 @@ const TABS = [
 
 export default function App() {
   const [state, setState] = useState(null);
-  const [tab, setTab] = useState('tasks');
+  const [tab, setTab] = useState('home');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [rates, setRates] = useState(null);
   const [ratesBusy, setRatesBusy] = useState(false);
   const [now, setNow] = useState(Date.now());
   const [page, setPage] = useState(0);
+  const [market, setMarket] = useState(null);
+  const [marketSym, setMarketSym] = useState('^GSPC');
+  const [marketBusy, setMarketBusy] = useState(false);
 
   const startApp = useMemo(() => {
     const p = new URLSearchParams(location.search);
@@ -59,6 +91,21 @@ export default function App() {
   useEffect(() => {
     if (tab === 'rates' && !rates) loadRates(false);
   }, [tab, rates, loadRates]);
+
+  const loadMarket = useCallback(async (sym, force) => {
+    setMarketBusy(true);
+    try {
+      setMarket(await api(`/api/market?symbol=${encodeURIComponent(sym)}${force ? '&refresh=1' : ''}`));
+    } catch (e) {
+      setMsg(e.message === 'market_unavailable' ? 'Данные рынка временно недоступны' : e.message);
+    } finally {
+      setMarketBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab === 'home') loadMarket(marketSym, false);
+  }, [tab, marketSym, loadMarket]);
 
   async function act(body) {
     if (busy) return;
@@ -178,6 +225,51 @@ export default function App() {
       </div>
 
       {msg && <div className="toast">{msg}</div>}
+
+      {tab === 'home' && (
+        <div className="list">
+          <div className="chips">
+            {MARKET_SYMBOLS.map((s) => (
+              <button
+                key={s.symbol}
+                className={s.symbol === marketSym ? 'chip active' : 'chip'}
+                onClick={() => setMarketSym(s.symbol)}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+          <div className="card">
+            {market && market.symbol === marketSym ? (
+              <>
+                <div className="row">
+                  <div>
+                    <div className="title">{market.name}</div>
+                    <div className="sub">{market.symbol}</div>
+                  </div>
+                  <div style={{ textAlign: 'right' }}>
+                    <div className="title">{fmtPrice(market.price, market.currency)}</div>
+                    {market.changePct != null && (
+                      <div className="sub" style={{ color: market.changePct >= 0 ? '#34c759' : '#ff453a' }}>
+                        {market.changePct >= 0 ? '+' : ''}{Number(market.changePct).toFixed(2)}% за день
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <svg className="chart" viewBox="0 0 320 140" preserveAspectRatio="none">
+                  <polyline points={chartPoints(market.points)} fill="none" stroke="var(--accent)" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+                </svg>
+                <div className="sub">Источник: {market.source} · данные с задержкой, не инвестиционная рекомендация</div>
+                <button disabled={marketBusy} onClick={() => loadMarket(marketSym, true)}>
+                  {marketBusy ? 'Обновляем…' : 'Обновить график'}
+                </button>
+              </>
+            ) : (
+              <div className="sub">{marketBusy ? 'Загрузка графика…' : 'Выберите инструмент'}</div>
+            )}
+          </div>
+        </div>
+      )}
 
       {tab === 'tasks' && (
         <div className="list">

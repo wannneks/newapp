@@ -620,6 +620,65 @@ async function ratesHandler(req, res) {
   }
 }
 
+const MARKET_SYMBOLS = [
+  { symbol: '^GSPC', label: 'S&P 500' },
+  { symbol: '^IXIC', label: 'NASDAQ' },
+  { symbol: '^DJI', label: 'Dow Jones' },
+  { symbol: 'AAPL', label: 'Apple' },
+  { symbol: 'TSLA', label: 'Tesla' },
+  { symbol: 'NVDA', label: 'Nvidia' },
+  { symbol: 'BTC-USD', label: 'Bitcoin' },
+  { symbol: 'ETH-USD', label: 'Ethereum' },
+];
+const marketCache = new Map();
+
+async function marketHandler(req, res) {
+  const url = new URL(req.url, 'http://localhost');
+  const sym = String(url.searchParams.get('symbol') || '');
+  const item = MARKET_SYMBOLS.find((m) => m.symbol === sym);
+  if (!item) return json(res, 400, { error: 'unknown_symbol' });
+
+  const force = url.searchParams.get('refresh') === '1';
+  const cached = marketCache.get(sym);
+  if (!force && cached && Date.now() - cached.ts < 60_000) return json(res, 200, cached.data);
+
+  try {
+    const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=1d&interval=5m&includePrePost=false`, {
+      headers: { 'user-agent': 'Mozilla/5.0 (compatible; sparks-app/1.0)', accept: 'application/json' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) throw new Error('yahoo status ' + r.status);
+    const j = await r.json();
+    const result = j && j.chart && j.chart.result && j.chart.result[0];
+    const meta = (result && result.meta) || {};
+    const ts = (result && result.timestamp) || [];
+    const closes = (result && result.indicators && result.indicators.quote && result.indicators.quote[0] && result.indicators.quote[0].close) || [];
+    const points = [];
+    for (let i = 0; i < ts.length; i++) {
+      if (closes[i] != null) points.push([ts[i] * 1000, closes[i]]);
+    }
+    if (!points.length) throw new Error('no points');
+
+    const data = {
+      symbol: sym,
+      label: item.label,
+      name: meta.shortName || meta.longName || item.label,
+      currency: meta.currency || '',
+      price: meta.regularMarketPrice != null ? meta.regularMarketPrice : points[points.length - 1][1],
+      changePct: meta.regularMarketChangePercent != null ? meta.regularMarketChangePercent : null,
+      points,
+      source: 'Yahoo Finance',
+      delayed: true,
+      updatedAt: Date.now(),
+    };
+    marketCache.set(sym, { ts: Date.now(), data });
+    json(res, 200, data);
+  } catch (e) {
+    console.warn('[market] failed:', sym, e.message);
+    json(res, 502, { error: 'market_unavailable' });
+  }
+}
+
 async function webhookHandler(req, res) {
   if (WEBHOOK_SECRET && req.headers['x-telegram-bot-api-secret-token'] !== WEBHOOK_SECRET) {
     return send(res, 401);
@@ -847,6 +906,7 @@ async function adminApi(req, res, url) {
 const AUTHED = {
   'GET /api/state': stateHandler,
   'GET /api/rates': ratesHandler,
+  'GET /api/market': marketHandler,
   'POST /api/action': actionHandler,
   'POST /api/invoice': invoiceHandler,
   'POST /api/sub': subHandler,
