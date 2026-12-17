@@ -700,6 +700,89 @@ const MARKET_SYMBOLS = [
 ];
 const marketCache = new Map();
 
+const MARKET_CRYPTO_IDS = { 'BTC-USD': 'bitcoin', 'ETH-USD': 'ethereum' };
+const YAHOO_HOSTS = ['query1.finance.yahoo.com', 'query2.finance.yahoo.com'];
+const MARKET_HEADERS = {
+  'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
+  accept: 'application/json,text/plain,*/*',
+  'accept-language': 'en-US,en;q=0.9',
+};
+
+async function fetchYahooSymbol(sym, item) {
+  let lastError = 'unknown';
+  for (const host of YAHOO_HOSTS) {
+    try {
+      const r = await fetch(`https://${host}/v8/finance/chart/${encodeURIComponent(sym)}?range=1d&interval=5m&includePrePost=false`, {
+        headers: MARKET_HEADERS,
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!r.ok) {
+        lastError = `${host} status ${r.status}`;
+        console.warn('[market]', sym, lastError);
+        continue;
+      }
+      const j = await r.json();
+      const result = j && j.chart && j.chart.result && j.chart.result[0];
+      const meta = (result && result.meta) || {};
+      const ts = (result && result.timestamp) || [];
+      const closes = (result && result.indicators && result.indicators.quote && result.indicators.quote[0] && result.indicators.quote[0].close) || [];
+      const points = [];
+      for (let i = 0; i < ts.length; i++) {
+        if (closes[i] != null) points.push([ts[i] * 1000, closes[i]]);
+      }
+      if (!points.length) {
+        lastError = `${host} no points`;
+        continue;
+      }
+      return {
+        symbol: sym,
+        label: item.label,
+        name: meta.shortName || meta.longName || item.label,
+        currency: meta.currency || '',
+        price: meta.regularMarketPrice != null ? meta.regularMarketPrice : points[points.length - 1][1],
+        prevClose: meta.chartPreviousClose != null ? meta.chartPreviousClose : (meta.previousClose != null ? meta.previousClose : null),
+        changePct: meta.regularMarketChangePercent != null ? meta.regularMarketChangePercent : null,
+        points,
+        source: 'Yahoo Finance',
+        delayed: true,
+        updatedAt: Date.now(),
+      };
+    } catch (e) {
+      lastError = `${host} ${e.message}`;
+      console.warn('[market]', sym, lastError);
+    }
+  }
+  throw new Error(lastError);
+}
+
+async function fetchCryptoChart(sym, item) {
+  const id = MARKET_CRYPTO_IDS[sym];
+  if (!id) throw new Error('no crypto fallback');
+  const r = await fetch(`https://api.coingecko.com/api/v3/coins/${id}/market_chart?vs_currency=usd&days=1`, {
+    headers: { 'user-agent': MARKET_HEADERS['user-agent'], accept: 'application/json' },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!r.ok) throw new Error('coingecko status ' + r.status);
+  const j = await r.json();
+  const points = (j.prices || []).map(([t, p]) => [t, p]).filter(([, p]) => p != null);
+  if (points.length < 2) throw new Error('coingecko no points');
+  const first = points[0][1];
+  const last = points[points.length - 1][1];
+  return {
+    symbol: sym,
+    label: item.label,
+    name: item.label,
+    currency: 'USD',
+    price: last,
+    prevClose: first,
+    changePct: first ? ((last - first) / first) * 100 : null,
+    points,
+    source: 'CoinGecko',
+    delayed: false,
+    updatedAt: Date.now(),
+  };
+}
+
 async function marketHandler(req, res) {
   const url = new URL(req.url, 'http://localhost');
   const sym = String(url.searchParams.get('symbol') || '');
@@ -711,39 +794,19 @@ async function marketHandler(req, res) {
   if (!force && cached && Date.now() - cached.ts < 60_000) return json(res, 200, cached.data);
 
   try {
-    const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=1d&interval=5m&includePrePost=false`, {
-      headers: { 'user-agent': 'Mozilla/5.0 (compatible; sparks-app/1.0)', accept: 'application/json' },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!r.ok) throw new Error('yahoo status ' + r.status);
-    const j = await r.json();
-    const result = j && j.chart && j.chart.result && j.chart.result[0];
-    const meta = (result && result.meta) || {};
-    const ts = (result && result.timestamp) || [];
-    const closes = (result && result.indicators && result.indicators.quote && result.indicators.quote[0] && result.indicators.quote[0].close) || [];
-    const points = [];
-    for (let i = 0; i < ts.length; i++) {
-      if (closes[i] != null) points.push([ts[i] * 1000, closes[i]]);
+    let data;
+    try {
+      data = await fetchYahooSymbol(sym, item);
+    } catch (e) {
+      console.warn('[market] yahoo failed for', sym, '-', e.message);
+      if (MARKET_CRYPTO_IDS[sym]) data = await fetchCryptoChart(sym, item);
+      else throw e;
     }
-    if (!points.length) throw new Error('no points');
-
-    const data = {
-      symbol: sym,
-      label: item.label,
-      name: meta.shortName || meta.longName || item.label,
-      currency: meta.currency || '',
-      price: meta.regularMarketPrice != null ? meta.regularMarketPrice : points[points.length - 1][1],
-      prevClose: meta.chartPreviousClose != null ? meta.chartPreviousClose : (meta.previousClose != null ? meta.previousClose : null),
-      changePct: meta.regularMarketChangePercent != null ? meta.regularMarketChangePercent : null,
-      points,
-      source: 'Yahoo Finance',
-      delayed: true,
-      updatedAt: Date.now(),
-    };
     marketCache.set(sym, { ts: Date.now(), data });
     json(res, 200, data);
   } catch (e) {
     console.warn('[market] failed:', sym, e.message);
+    if (cached) return json(res, 200, { ...cached.data, stale: true });
     json(res, 502, { error: 'market_unavailable' });
   }
 }
