@@ -19,6 +19,9 @@ const APP_NAME = process.env.APP_NAME || 'app';
 const WEBAPP_URL = process.env.WEBAPP_URL || '';
 const MOCK_PAYMENTS = process.env.MOCK_PAYMENTS === '1';
 const ADMIN_KEY = process.env.ADMIN_KEY || '';
+const OWNER_IDS = new Set(String(process.env.OWNER_ID || '').split(',')
+  .map((s) => Number(s.trim()))
+  .filter((n) => Number.isSafeInteger(n) && n > 0));
 const DEV_AUTH = process.env.DEV_AUTH === '1';
 const PORT = Number(process.env.PORT || 8080);
 const OFF = Number(process.env.TZ_OFFSET_HOURS ?? 3) * 3600_000;
@@ -34,6 +37,8 @@ CREATE TABLE IF NOT EXISTS users (
   username TEXT,
   first_name TEXT,
   sparks INTEGER NOT NULL DEFAULT 0,
+  balance INTEGER NOT NULL DEFAULT 0,
+  ton INTEGER NOT NULL DEFAULT 0,
   streak INTEGER NOT NULL DEFAULT 0,
   longest INTEGER NOT NULL DEFAULT 0,
   last_day TEXT,
@@ -138,10 +143,9 @@ const walletDiscount = () => {
   const n = row ? Number(row.value) : 10;
   return Number.isFinite(n) ? Math.max(0, Math.min(90, n)) : 10;
 };
-const userCols = db.prepare('PRAGMA table_info(users)').all();
-if (!userCols.some((c) => c.name === 'balance')) {
-  db.exec('ALTER TABLE users ADD COLUMN balance INTEGER NOT NULL DEFAULT 0');
-}
+const userColNames = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+if (!userColNames.includes('balance')) db.exec('ALTER TABLE users ADD COLUMN balance INTEGER NOT NULL DEFAULT 0');
+if (!userColNames.includes('ton')) db.exec('ALTER TABLE users ADD COLUMN ton INTEGER NOT NULL DEFAULT 0');
 
 // ---------- time helpers (day boundary uses TZ_OFFSET_HOURS) ----------
 const dayOf = (ms = Date.now()) => new Date(ms + OFF).toISOString().slice(0, 10);
@@ -268,6 +272,7 @@ function stateFor(user, day) {
       username: user.username,
       sparks: user.sparks,
       balance: user.balance || 0,
+      ton: user.ton || 0,
       streak: user.streak,
       longest: user.longest,
       freezes: user.freezes,
@@ -811,6 +816,94 @@ async function marketHandler(req, res) {
   }
 }
 
+async function ownerCommand(msg, name, arg) {
+  const reply = (text) => tgCall('sendMessage', { chat_id: msg.chat.id, text });
+  const id = msg.from.id;
+  if (name === 'admin' || name === 'help') {
+    return reply(`Твой Telegram ID: ${id}\n\nКоманды владельца:\n/give_sparks 999999\n/give_stars 500\n/give_ton 10\n/give_freeze 5\n/give_boost 24\n/set_streak 30\n/set_level 10\n/give_sub 1\n/give_webinar 1`);
+  }
+  if (!OWNER_IDS.has(id)) return reply('Команда доступна только владельцу.');
+
+  db.prepare('INSERT OR IGNORE INTO users(id, first_name, created_at) VALUES(?,?,?)')
+    .run(id, msg.from.first_name || null, Date.now());
+
+  const n = Number(arg);
+  const value = Math.floor(n);
+  const valid = Number.isFinite(n) && value >= 0;
+  let done = null;
+
+  switch (name) {
+    case 'give_sparks':
+      if (valid) {
+        db.prepare('UPDATE users SET sparks = sparks + ? WHERE id=?').run(value, id);
+        done = `+${value} искр`;
+      }
+      break;
+    case 'give_stars':
+      if (valid) {
+        db.prepare('UPDATE users SET balance = balance + ? WHERE id=?').run(value, id);
+        done = `+${value} ⭐ на баланс`;
+      }
+      break;
+    case 'give_ton':
+      if (valid) {
+        db.prepare('UPDATE users SET ton = ton + ? WHERE id=?').run(value, id);
+        done = `+${value} TON`;
+      }
+      break;
+    case 'give_freeze':
+      if (valid) {
+        db.prepare('UPDATE users SET freezes = freezes + ? WHERE id=?').run(value, id);
+        done = `+${value} заморозок`;
+      }
+      break;
+    case 'give_boost':
+      if (valid && value > 0) {
+        db.prepare('UPDATE users SET boost_until = MAX(boost_until, ?) + ? WHERE id=?')
+          .run(Date.now(), value * 3600_000, id);
+        done = `буст на ${value} ч`;
+      }
+      break;
+    case 'set_streak':
+      if (valid) {
+        db.prepare('UPDATE users SET streak = ?, longest = MAX(longest, ?) WHERE id=?').run(value, value, id);
+        done = `серия = ${value}`;
+      }
+      break;
+    case 'set_level':
+      if (valid && value >= 1) {
+        db.prepare('UPDATE users SET longest = MAX(longest, ?) WHERE id=?').run((value - 1) * 7, id);
+        done = `уровень = ${value}`;
+      }
+      break;
+    case 'give_sub':
+      if (valid) {
+        const sub = db.prepare('SELECT * FROM subs WHERE id=?').get(value);
+        if (sub) {
+          const info = db.prepare('INSERT OR IGNORE INTO sub_done(user_id, sub_id, done_at) VALUES(?,?,?)')
+            .run(id, sub.id, Date.now());
+          if (info.changes) db.prepare('UPDATE users SET sparks = sparks + ? WHERE id=?').run(sub.reward, id);
+          done = `подписка #${sub.id} засчитана`;
+        }
+      }
+      break;
+    case 'give_webinar':
+      if (valid) {
+        const w = db.prepare('SELECT * FROM webinars WHERE id=?').get(value);
+        if (w) {
+          db.prepare('INSERT OR IGNORE INTO webinar_access(user_id, webinar_id, paid_at) VALUES(?,?,?)')
+            .run(id, w.id, Date.now());
+          done = `доступ к вебинару #${w.id} выдан`;
+        }
+      }
+      break;
+    default:
+      return reply('Неизвестная команда. Список: /admin');
+  }
+
+  return reply(done ? `${done} ✅` : 'Не понял число. Пример: /give_sparks 999999');
+}
+
 async function webhookHandler(req, res) {
   if (WEBHOOK_SECRET && req.headers['x-telegram-bot-api-secret-token'] !== WEBHOOK_SECRET) {
     return send(res, 401);
@@ -848,6 +941,9 @@ async function webhookHandler(req, res) {
         body.reply_markup = { inline_keyboard: [[{ text: 'Открыть приложение', web_app: { url: WEBAPP_URL } }]] };
       }
       await tgCall('sendMessage', body);
+    } else {
+      const cmd = /^\/([a-zA-Z_]+)(?:\s+(\S+))?/.exec(msg.text.trim());
+      if (cmd) await ownerCommand(msg, cmd[1].toLowerCase(), cmd[2]);
     }
   }
 

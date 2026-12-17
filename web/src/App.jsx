@@ -464,6 +464,7 @@ export default function App() {
             <div className="title">Кошелёк</div>
             <div className="sub">Баланс: <span style={{ color: 'var(--text)', fontWeight: 600 }}>{inCur(u.balance || 0, walletCur)}</span></div>
             <div className="sub">В других валютах: {inCur(u.balance || 0, altCur)}</div>
+            <div className="sub">TON: <span style={{ color: 'var(--text)', fontWeight: 600 }}>{(u.ton || 0).toLocaleString('ru-RU')} TON</span></div>
             <div className="sub">Курс условный: 1 ⭐ ≈ $0.013. Баланс внутренний.</div>
             <div className="sub">Скидка при оплате с баланса: {state.wallet.discount}%</div>
             <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
