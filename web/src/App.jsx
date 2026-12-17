@@ -21,6 +21,8 @@ const fmtPrice = (v, cur) => {
   return cur === 'RUB' ? `${s} ₽` : `$${s}`;
 };
 
+const discounted = (price, discount) => Math.ceil((Number(price) * (100 - (Number(discount) || 0))) / 100);
+
 function MarketChart({ points, prevClose, up }) {
   if (!points || points.length < 2) return null;
   const W = 340, H = 190, L = 48, R = 8, T = 10, B = 24;
@@ -62,6 +64,7 @@ const TABS = [
   { id: 'tasks', label: 'Задания' },
   { id: 'journal', label: 'Ежедневник' },
   { id: 'rates', label: 'Курсы' },
+  { id: 'wallet', label: 'Кошелёк' },
   { id: 'shop', label: 'Магазин' },
   { id: 'webinars', label: 'Вебинары' },
   { id: 'season', label: 'Сезон' },
@@ -197,6 +200,26 @@ export default function App() {
     }
   }
 
+  async function payBalance(item) {
+    if (busy) return;
+    setBusy(true);
+    setMsg('');
+    try {
+      const r = await api('/api/buy-with-balance', { method: 'POST', body: JSON.stringify({ item }) });
+      setState(r.state);
+      setMsg(`Оплачено с баланса: −${r.paid} ⭐`);
+    } catch (e) {
+      const text = {
+        not_enough_balance: 'Недостаточно средств на балансе',
+        already_owned: 'Уже куплено',
+        unknown_item: 'Товар не найден',
+      }[e.message];
+      setMsg(text || e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function redeem() {
     if (busy) return;
     setBusy(true);
@@ -296,6 +319,12 @@ export default function App() {
               <div className="sub">{marketBusy ? 'Загрузка графика…' : 'Выберите инструмент'}</div>
             )}
           </div>
+          {state.about && (
+            <div className="card">
+              <div className="title">О боте</div>
+              <div className="sub" style={{ whiteSpace: 'pre-wrap' }}>{state.about}</div>
+            </div>
+          )}
         </div>
       )}
 
@@ -414,18 +443,47 @@ export default function App() {
         </div>
       )}
 
+      {tab === 'wallet' && (
+        <div className="list">
+          <div className="card">
+            <div className="title">Кошелёк</div>
+            <div className="sub">Баланс: <span style={{ color: 'var(--text)', fontWeight: 600 }}>{u.balance} ⭐</span></div>
+            <div className="sub">Скидка при оплате с баланса: {state.wallet.discount}%</div>
+            <div className="sub">Внутренний баланс: пополняется через Telegram Stars, не выводится и не переводится.</div>
+          </div>
+          <div className="card">
+            <div className="title">Пополнить баланс</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+              {state.wallet.topupAmounts.map((a) => (
+                <button key={a} disabled={busy} onClick={() => buy(`topup:${a}`)}>{a} ⭐</button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
       {tab === 'shop' && (
         <div className="list">
-          {state.shop.map((item) => (
-            <div className="card row" key={item.id}>
-              <div>
-                <div className="title">{item.title}</div>
-                <div className="sub">{item.desc}</div>
+          {state.shop.map((item) => {
+            const bprice = discounted(item.price, state.wallet.discount);
+            return (
+              <div className="card" key={item.id}>
+                <div className="row">
+                  <div>
+                    <div className="title">{item.title}</div>
+                    <div className="sub">{item.desc}</div>
+                  </div>
+                  <button disabled={busy} onClick={() => buy(item.id)}>{item.price} ⭐</button>
+                </div>
+                <div style={{ marginTop: 10 }}>
+                  <button disabled={busy || u.balance < bprice} onClick={() => payBalance(item.id)} style={{ background: '#2b3442' }}>
+                    С баланса · {bprice} ⭐
+                  </button>
+                </div>
               </div>
-              <button disabled={busy} onClick={() => buy(item.id)}>{item.price} ⭐</button>
-            </div>
-          ))}
-          <div className="note">Покупки проходят через Telegram Stars. Искры нельзя купить — только заработать.</div>
+            );
+          })}
+          <div className="note">Покупки проходят через Telegram Stars или с внутреннего баланса. Искры нельзя купить — только заработать.</div>
         </div>
       )}
 
@@ -443,7 +501,20 @@ export default function App() {
                 ? (w.link
                   ? <button disabled={busy} onClick={() => tg.openTelegramLink(w.link)}>Открыть вебинар</button>
                   : <div className="sub">Доступ открыт — ссылка появится позже.</div>)
-                : <button disabled={busy} onClick={() => buy(`webinar:${w.id}`)}>Купить доступ · {w.price} ⭐</button>}
+                : (
+                  <>
+                    <button disabled={busy} onClick={() => buy(`webinar:${w.id}`)}>Купить доступ · {w.price} ⭐</button>
+                    <div style={{ marginTop: 10 }}>
+                      <button
+                        disabled={busy || u.balance < discounted(w.price, state.wallet.discount)}
+                        onClick={() => payBalance(`webinar:${w.id}`)}
+                        style={{ background: '#2b3442' }}
+                      >
+                        С баланса · {discounted(w.price, state.wallet.discount)} ⭐
+                      </button>
+                    </div>
+                  </>
+                )}
             </div>
           ))}
         </div>

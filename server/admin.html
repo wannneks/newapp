@@ -60,6 +60,17 @@
   </form>
   <div id="courselist"></div>
 
+  <h2>Текст «О боте» (внизу на Главной)</h2>
+  <textarea id="abouttext" rows="6"></textarea>
+  <button onclick="saveAbout()">Сохранить текст</button>
+
+  <h2>Кошелёк</h2>
+  <form id="walletform" onsubmit="saveWallet(event)">
+    <label>Скидка при оплате с баланса, % (0–90)</label>
+    <input name="discount" type="number" min="0" max="90" value="10">
+    <button type="submit">Сохранить скидку</button>
+  </form>
+
   <p><button onclick="logout()" style="background:#555">Выйти</button></p>
 </div>
 <script>
@@ -99,6 +110,8 @@ async function show() {
       </div>`).join('') || '<p>Пока пусто.</p>';
     await showSubs();
     await showCourses();
+    await showAbout();
+    await showWallet();
   } catch (e) {
     alert('Ошибка: ' + e.message);
   }
@@ -149,6 +162,37 @@ async function delCourse(id) {
   if (!confirm('Удалить курс?')) return;
   try { await call('/api/admin/courses/delete', { id }); await showCourses(); }
   catch (err) { alert('Ошибка: ' + err.message); }
+}
+async function showAbout() {
+  try {
+    const d = await call('/api/admin/about');
+    document.getElementById('abouttext').value = d.about || '';
+  } catch (e) { /* ignore */ }
+}
+async function saveAbout() {
+  try {
+    await call('/api/admin/about/save', { about: document.getElementById('abouttext').value });
+    alert('Сохранено');
+  } catch (e) {
+    alert('Ошибка: ' + e.message);
+  }
+}
+async function showWallet() {
+  try {
+    const d = await call('/api/admin/wallet');
+    const f = document.getElementById('walletform');
+    if (f) f.elements.discount.value = d.discount;
+  } catch (e) { /* ignore */ }
+}
+async function saveWallet(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  try {
+    await call('/api/admin/wallet/save', { discount: Number(f.get('discount')) });
+    alert('Скидка сохранена');
+  } catch (err) {
+    alert('Ошибка: ' + err.message);
+  }
 }
 async function showSubs() {
   const d = await call('/api/admin/subs');

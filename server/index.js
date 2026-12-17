@@ -118,7 +118,30 @@ CREATE TABLE IF NOT EXISTS courses (
   active INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL DEFAULT ''
+);
 `);
+
+const ABOUT_DEFAULT = 'CEO BROKER — мини-приложение, где привычки превращаются в капитал: выполняй ежедневные задания, держи серию, получай искры, следи за рынком и открывай доступ к закрытым вебинарам. Материалы носят образовательный характер и не являются инвестиционной рекомендацией.';
+const aboutText = () => {
+  const row = db.prepare("SELECT value FROM settings WHERE key = 'about'").get();
+  return (row && row.value) || ABOUT_DEFAULT;
+};
+const TOPUP_AMOUNTS = [50, 100, 250, 500];
+const setSetting = (key, value) => db
+  .prepare("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+  .run(key, String(value));
+const walletDiscount = () => {
+  const row = db.prepare("SELECT value FROM settings WHERE key = 'wallet_discount'").get();
+  const n = row ? Number(row.value) : 10;
+  return Number.isFinite(n) ? Math.max(0, Math.min(90, n)) : 10;
+};
+const userCols = db.prepare('PRAGMA table_info(users)').all();
+if (!userCols.some((c) => c.name === 'balance')) {
+  db.exec('ALTER TABLE users ADD COLUMN balance INTEGER NOT NULL DEFAULT 0');
+}
 
 // ---------- time helpers (day boundary uses TZ_OFFSET_HOURS) ----------
 const dayOf = (ms = Date.now()) => new Date(ms + OFF).toISOString().slice(0, 10);
@@ -244,6 +267,7 @@ function stateFor(user, day) {
       first_name: user.first_name,
       username: user.username,
       sparks: user.sparks,
+      balance: user.balance || 0,
       streak: user.streak,
       longest: user.longest,
       freezes: user.freezes,
@@ -262,6 +286,8 @@ function stateFor(user, day) {
       assets: REDEEM_ASSETS,
     },
     courses: db.prepare('SELECT id, title, body, day FROM courses WHERE active = 1 ORDER BY id DESC').all(),
+    about: aboutText(),
+    wallet: { discount: walletDiscount(), topupAmounts: TOPUP_AMOUNTS },
     subs: db.prepare(`SELECT s.id, s.title, s.link, s.reward,
         (SELECT 1 FROM sub_done d WHERE d.user_id = ? AND d.sub_id = s.id) AS done
       FROM subs s WHERE s.active = 1 ORDER BY s.id DESC`).all(user.id).map((s) => ({
@@ -398,6 +424,12 @@ async function invoiceHandler(req, res) {
     const w = db.prepare('SELECT * FROM webinars WHERE id=? AND active=1').get(Number(requested.slice(8)));
     if (w) item = { id: requested, title: w.title, desc: w.description || 'Доступ к закрытому вебинару', price: w.price };
   }
+  if (!item && requested.startsWith('topup:')) {
+    const amount = Number(requested.slice(6));
+    if (TOPUP_AMOUNTS.includes(amount)) {
+      item = { id: requested, title: 'Пополнение баланса', desc: `+${amount} на внутренний баланс`, price: amount };
+    }
+  }
   if (!item) return json(res, 400, { error: 'unknown_item' });
   console.log('[invoice]', item.id, 'mock=' + MOCK_PAYMENTS);
   if (!BOT_TOKEN) return json(res, 503, { error: 'bot_not_configured' });
@@ -462,6 +494,42 @@ async function subHandler(req, res) {
     db.prepare('UPDATE users SET sparks = sparks + ? WHERE id=?').run(sub.reward, req.user.id);
   }
   json(res, 200, { ok: true, gained: info.changes ? sub.reward : 0, state: stateFor(getUser(req.user.id), dayOf()) });
+}
+
+async function buyBalanceHandler(req, res) {
+  const body = await readBody(req);
+  const requested = String(body.item || '');
+  let base = null;
+
+  if (SHOP[requested]) {
+    base = SHOP[requested].price;
+  } else if (requested.startsWith('webinar:')) {
+    const w = db.prepare('SELECT * FROM webinars WHERE id=? AND active=1').get(Number(requested.slice(8)));
+    if (!w) return json(res, 400, { error: 'unknown_item' });
+    if (db.prepare('SELECT 1 AS x FROM webinar_access WHERE user_id=? AND webinar_id=?').get(req.user.id, w.id)) {
+      return json(res, 409, { error: 'already_owned' });
+    }
+    base = w.price;
+  } else {
+    return json(res, 400, { error: 'unknown_item' });
+  }
+
+  const discount = walletDiscount();
+  const price = Math.ceil((base * (100 - discount)) / 100);
+  const user = getUser(req.user.id);
+  if ((user.balance || 0) < price) return json(res, 400, { error: 'not_enough_balance' });
+
+  try {
+    db.exec('BEGIN');
+    db.prepare('UPDATE users SET balance = balance - ? WHERE id=?').run(price, user.id);
+    grantItem(user.id, requested);
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    console.error('balance purchase failed', e);
+    return json(res, 500, { error: 'server_error' });
+  }
+  json(res, 200, { ok: true, paid: price, discount, state: stateFor(getUser(user.id), dayOf()) });
 }
 
 async function redeemHandler(req, res) {
@@ -777,6 +845,11 @@ function grantItem(userId, itemId) {
   } else if (itemId.startsWith('webinar:')) {
     db.prepare('INSERT OR IGNORE INTO webinar_access(user_id, webinar_id, paid_at) VALUES(?,?,?)')
       .run(userId, Number(itemId.slice(8)), Date.now());
+  } else if (itemId.startsWith('topup:')) {
+    const amount = Number(itemId.slice(6));
+    if (TOPUP_AMOUNTS.includes(amount)) {
+      db.prepare('UPDATE users SET balance = balance + ? WHERE id=?').run(amount, userId);
+    }
   }
 }
 
@@ -901,6 +974,26 @@ async function adminApi(req, res, url) {
     return json(res, 200, { ok: true, courses: courseList() });
   }
 
+  if (url.pathname === '/api/admin/about' && req.method === 'GET') {
+    return json(res, 200, { about: aboutText() });
+  }
+  if (url.pathname === '/api/admin/about/save' && req.method === 'POST') {
+    const b = await readBody(req);
+    db.prepare("INSERT INTO settings(key, value) VALUES('about', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(String(b.about || '').slice(0, 4000));
+    return json(res, 200, { ok: true, about: aboutText() });
+  }
+
+  if (url.pathname === '/api/admin/wallet' && req.method === 'GET') {
+    return json(res, 200, { discount: walletDiscount() });
+  }
+  if (url.pathname === '/api/admin/wallet/save' && req.method === 'POST') {
+    const b = await readBody(req);
+    const discount = Math.max(0, Math.min(90, Number(b.discount) || 0));
+    setSetting('wallet_discount', discount);
+    return json(res, 200, { ok: true, discount });
+  }
+
   return json(res, 404, { error: 'not_found' });
 }
 
@@ -911,6 +1004,7 @@ const AUTHED = {
   'POST /api/action': actionHandler,
   'POST /api/invoice': invoiceHandler,
   'POST /api/sub': subHandler,
+  'POST /api/buy-with-balance': buyBalanceHandler,
   'POST /api/redeem': redeemHandler,
 };
 
