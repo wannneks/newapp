@@ -21,16 +21,41 @@ const fmtPrice = (v, cur) => {
   return cur === 'RUB' ? `${s} ₽` : `$${s}`;
 };
 
-const chartPoints = (pts) => {
-  if (!pts || pts.length < 2) return '';
-  const w = 320, h = 140, pad = 6;
-  const ys = pts.map((p) => p[1]);
-  const min = Math.min(...ys), max = Math.max(...ys);
+function MarketChart({ points, prevClose, up }) {
+  if (!points || points.length < 2) return null;
+  const W = 340, H = 190, L = 48, R = 8, T = 10, B = 24;
+  const pw = W - L - R, ph = H - T - B;
+  const vals = points.map((p) => p[1]);
+  if (prevClose != null) vals.push(prevClose);
+  const min = Math.min(...vals), max = Math.max(...vals);
   const span = max - min || 1;
-  return pts
-    .map((p, i) => `${((i / (pts.length - 1)) * w).toFixed(1)},${(h - pad - ((p[1] - min) / span) * (h - pad * 2)).toFixed(1)}`)
-    .join(' ');
-};
+  const x = (i) => L + (i / (points.length - 1)) * pw;
+  const y = (v) => T + ((max - v) / span) * ph;
+  const line = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${y(p[1]).toFixed(1)}`).join(' ');
+  const color = up ? '#34c759' : '#ff453a';
+  const fmt = (v) => Number(v).toLocaleString('ru-RU', { maximumFractionDigits: v < 10 ? 4 : v < 1000 ? 2 : 0 });
+  const fmtT = (ms) => new Date(ms).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  const gridY = [T, T + ph / 2, T + ph];
+  const gridVals = [max, (max + min) / 2, min];
+  const midIdx = Math.floor(points.length / 2);
+  return (
+    <svg className="chart" viewBox={`0 0 ${W} ${H}`}>
+      {gridY.map((gy, i) => (
+        <g key={i}>
+          <line x1={L} x2={W - R} y1={gy} y2={gy} stroke="rgba(255,255,255,0.09)" strokeWidth="1" />
+          <text x={L - 6} y={gy + 3} textAnchor="end" fontSize="9" fill="var(--hint)">{fmt(gridVals[i])}</text>
+        </g>
+      ))}
+      {prevClose != null && (
+        <line x1={L} x2={W - R} y1={y(prevClose)} y2={y(prevClose)} stroke="var(--hint)" strokeWidth="1" strokeDasharray="4 3" opacity="0.85" />
+      )}
+      <path d={line} fill="none" stroke={color} strokeWidth="1.6" />
+      <text x={L} y={H - 6} fontSize="9" fill="var(--hint)">{fmtT(points[0][0])}</text>
+      <text x={L + pw / 2} y={H - 6} fontSize="9" fill="var(--hint)" textAnchor="middle">{fmtT(points[midIdx][0])}</text>
+      <text x={W - R} y={H - 6} fontSize="9" fill="var(--hint)" textAnchor="end">{fmtT(points[points.length - 1][0])}</text>
+    </svg>
+  );
+}
 
 const TABS = [
   { id: 'home', label: 'Главная' },
@@ -256,9 +281,12 @@ export default function App() {
                     )}
                   </div>
                 </div>
-                <svg className="chart" viewBox="0 0 320 140" preserveAspectRatio="none">
-                  <polyline points={chartPoints(market.points)} fill="none" stroke="var(--accent)" strokeWidth="2" vectorEffect="non-scaling-stroke" />
-                </svg>
+                <MarketChart points={market.points} prevClose={market.prevClose} up={(market.changePct || 0) >= 0} />
+                {market.prevClose != null && (
+                  <div className="sub">
+                    Пунктир — закрытие предыдущего дня: {fmtPrice(market.prevClose, market.currency)}
+                  </div>
+                )}
                 <div className="sub">Источник: {market.source} · данные с задержкой, не инвестиционная рекомендация</div>
                 <button disabled={marketBusy} onClick={() => loadMarket(marketSym, true)}>
                   {marketBusy ? 'Обновляем…' : 'Обновить график'}

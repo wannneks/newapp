@@ -665,6 +665,7 @@ async function marketHandler(req, res) {
       name: meta.shortName || meta.longName || item.label,
       currency: meta.currency || '',
       price: meta.regularMarketPrice != null ? meta.regularMarketPrice : points[points.length - 1][1],
+      prevClose: meta.chartPreviousClose != null ? meta.chartPreviousClose : (meta.previousClose != null ? meta.previousClose : null),
       changePct: meta.regularMarketChangePercent != null ? meta.regularMarketChangePercent : null,
       points,
       source: 'Yahoo Finance',
