@@ -1,4 +1,5 @@
 import http from 'node:http';
+import dns from 'node:dns';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -6,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 try { process.loadEnvFile('.env'); } catch { /* .env may be absent */ }
+dns.setDefaultResultOrder('ipv4first');
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const ADMIN_HTML = (() => {
@@ -13,6 +15,7 @@ const ADMIN_HTML = (() => {
   catch { return '<h1>admin.html missing</h1>'; }
 })();
 const BOT_TOKEN = process.env.BOT_TOKEN || '';
+const TWELVEDATA_KEY = process.env.TWELVEDATA_KEY || '';
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || '';
 const BOT_USERNAME = process.env.BOT_USERNAME || '';
 const APP_NAME = process.env.APP_NAME || 'app';
@@ -753,11 +756,66 @@ async function fetchYahooSymbol(sym, item) {
         updatedAt: Date.now(),
       };
     } catch (e) {
-      lastError = `${host} ${e.message}`;
+      const cause = e && e.cause ? ` (${e.cause.code || e.cause.message || e.cause})` : '';
+      lastError = `${host} ${e.message}${cause}`;
       console.warn('[market]', sym, lastError);
     }
   }
   throw new Error(lastError);
+}
+
+const TWELVE_SYMBOLS = {
+  '^GSPC': ['SPX', 'SPY'],
+  '^IXIC': ['IXIC', 'QQQ'],
+  '^DJI': ['DJI', 'DIA'],
+  'AAPL': ['AAPL'],
+  'TSLA': ['TSLA'],
+  'NVDA': ['NVDA'],
+  'BTC-USD': ['BTC/USD'],
+  'ETH-USD': ['ETH/USD'],
+};
+
+async function fetchTwelveSymbol(sym, item) {
+  if (!TWELVEDATA_KEY) throw new Error('no TWELVEDATA_KEY');
+  const candidates = TWELVE_SYMBOLS[sym] || [sym];
+  let lastError = 'no data';
+  for (const tsym of candidates) {
+    try {
+      const r = await fetch(
+        `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(tsym)}&interval=5min&outputsize=80&timezone=UTC&apikey=${encodeURIComponent(TWELVEDATA_KEY)}`,
+        { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(10000) },
+      );
+      const j = await r.json().catch(() => null);
+      if (!r.ok || !j || j.status === 'error' || !Array.isArray(j.values) || j.values.length < 2) {
+        lastError = `${tsym}: ${(j && (j.message || j.status)) || ('http ' + r.status)}`;
+        continue;
+      }
+      const points = j.values.slice().reverse().map((v) => {
+        const t = Date.parse(String(v.datetime).replace(' ', 'T') + 'Z');
+        return [Number.isFinite(t) ? t : Date.now(), Number(v.close)];
+      }).filter(([, p]) => Number.isFinite(p));
+      if (points.length < 2) { lastError = `${tsym}: bad points`; continue; }
+      const first = points[0][1];
+      const last = points[points.length - 1][1];
+      const etf = ['SPY', 'QQQ', 'DIA'].includes(tsym);
+      return {
+        symbol: sym,
+        label: item.label,
+        name: etf ? `${item.label} (ETF ${tsym})` : item.label,
+        currency: 'USD',
+        price: last,
+        prevClose: first,
+        changePct: first ? ((last - first) / first) * 100 : null,
+        points,
+        source: 'Twelve Data',
+        delayed: false,
+        updatedAt: Date.now(),
+      };
+    } catch (e) {
+      lastError = `${tsym}: ${e.message}`;
+    }
+  }
+  throw new Error('twelvedata ' + lastError);
 }
 
 async function fetchCryptoChart(sym, item) {
@@ -799,14 +857,23 @@ async function marketHandler(req, res) {
   if (!force && cached && Date.now() - cached.ts < 60_000) return json(res, 200, cached.data);
 
   try {
-    let data;
+    let data = null;
     try {
       data = await fetchYahooSymbol(sym, item);
     } catch (e) {
       console.warn('[market] yahoo failed for', sym, '-', e.message);
-      if (MARKET_CRYPTO_IDS[sym]) data = await fetchCryptoChart(sym, item);
-      else throw e;
     }
+    if (!data && TWELVEDATA_KEY) {
+      try {
+        data = await fetchTwelveSymbol(sym, item);
+      } catch (e) {
+        console.warn('[market] twelvedata failed for', sym, '-', e.message);
+      }
+    }
+    if (!data && MARKET_CRYPTO_IDS[sym]) {
+      data = await fetchCryptoChart(sym, item);
+    }
+    if (!data) throw new Error('all sources unavailable');
     marketCache.set(sym, { ts: Date.now(), data });
     json(res, 200, data);
   } catch (e) {
