@@ -18,7 +18,7 @@
 <h1>Вебинары — админка</h1>
 <div id="login">
   <label>Пароль админки</label>
-  <input id="key" type="password" placeholder="ADMIN_KEY">
+  <input id="key" type="password" placeholder="ADMIN_KEY" onkeydown="if (event.key === 'Enter') login()">
   <button onclick="login()">Войти</button>
 </div>
 <div id="app" hidden>
@@ -79,13 +79,19 @@ let subs = [];
 let courses = [];
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 async function call(path, body) {
-  const r = await fetch(path, {
+  const key = localStorage.getItem('adminKey') || '';
+  const url = path + (path.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(key);
+  const r = await fetch(url, {
     method: body ? 'POST' : 'GET',
-    headers: { 'content-type': 'application/json', 'x-admin-key': localStorage.getItem('adminKey') || '' },
+    headers: { 'content-type': 'application/json' },
     body: body ? JSON.stringify(body) : undefined,
   });
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+  if (!r.ok) {
+    if (r.status === 401) throw new Error('Неверный пароль админки');
+    if (d.error === 'admin_disabled') throw new Error('Админка выключена на сервере: не задан ADMIN_KEY');
+    throw new Error(d.error || ('HTTP ' + r.status));
+  }
   return d;
 }
 function login() { localStorage.setItem('adminKey', document.getElementById('key').value.trim()); show(); }
@@ -113,7 +119,13 @@ async function show() {
     await showAbout();
     await showWallet();
   } catch (e) {
-    alert('Ошибка: ' + e.message);
+    if (e.message === 'Неверный пароль админки') {
+      localStorage.removeItem('adminKey');
+      alert(e.message + '. Введи пароль заново.');
+      location.reload();
+    } else {
+      alert('Ошибка: ' + e.message);
+    }
   }
 }
 async function showCourses() {
@@ -154,6 +166,7 @@ async function saveCourse(e) {
     });
     resetCourse();
     await showCourses();
+    alert('Курс сохранён ✅');
   } catch (err) {
     alert('Ошибка: ' + err.message);
   }
@@ -269,6 +282,7 @@ async function save(e) {
     });
     resetForm();
     await show();
+    alert('Вебинар сохранён ✅');
   } catch (err) {
     alert('Ошибка: ' + err.message);
   }

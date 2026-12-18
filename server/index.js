@@ -1240,7 +1240,15 @@ async function handler(req, res) {
 
   try {
     if (key === 'GET /api/health') {
-      return json(res, 200, { ok: true, mock: MOCK_PAYMENTS, botToken: !!BOT_TOKEN, webappUrl: !!WEBAPP_URL });
+      return json(res, 200, {
+        ok: true,
+        mock: MOCK_PAYMENTS,
+        botToken: !!BOT_TOKEN,
+        webappUrl: !!WEBAPP_URL,
+        adminEnabled: !!ADMIN_KEY,
+        twelvedata: !!TWELVEDATA_KEY,
+        ownerCommands: OWNER_IDS.size > 0,
+      });
     }
     if (key === 'POST /api/telegram/webhook') return await webhookHandler(req, res);
 
@@ -1251,7 +1259,8 @@ async function handler(req, res) {
     }
     if (url.pathname.startsWith('/api/admin/')) {
       if (!ADMIN_KEY) return json(res, 404, { error: 'admin_disabled' });
-      if (req.headers['x-admin-key'] !== ADMIN_KEY) return json(res, 401, { error: 'forbidden' });
+      const provided = req.headers['x-admin-key'] || url.searchParams.get('key') || '';
+      if (provided !== ADMIN_KEY) return json(res, 401, { error: 'forbidden' });
       return await adminApi(req, res, url);
     }
 

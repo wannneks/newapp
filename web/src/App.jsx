@@ -103,7 +103,19 @@ export default function App() {
     }
   }, [startApp]);
 
-  useEffect(() => { refresh(); }, [refresh]);
+  useEffect(() => { refresh(); }, [tab, refresh]);
+
+  useEffect(() => {
+    const onWake = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
+    return () => {
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('focus', onWake);
+    };
+  }, [refresh]);
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
