@@ -1131,13 +1131,17 @@ async function adminApi(req, res, url) {
       Math.max(1, Number(b.price) || 100),
       b.active === 0 || b.active === false ? 0 : 1,
     ];
+    let savedId;
     if (b.id) {
       db.prepare('UPDATE webinars SET title=?, description=?, starts_at=?, link=?, price=?, active=? WHERE id=?')
         .run(...vals, Number(b.id));
+      savedId = Number(b.id);
     } else {
-      db.prepare('INSERT INTO webinars(title, description, starts_at, link, price, active, created_at) VALUES(?,?,?,?,?,?,?)')
+      const info = db.prepare('INSERT INTO webinars(title, description, starts_at, link, price, active, created_at) VALUES(?,?,?,?,?,?,?)')
         .run(...vals, Date.now());
+      savedId = Number(info.lastInsertRowid);
     }
+    console.log('[admin] webinar saved', savedId, title, 'active=' + vals[5]);
     return json(res, 200, { ok: true, webinars: list() });
   }
   if (url.pathname === '/api/admin/webinars/delete' && req.method === 'POST') {
@@ -1186,12 +1190,16 @@ async function adminApi(req, res, url) {
     const title = String(b.title || '').trim();
     if (!title) return json(res, 400, { error: 'title_required' });
     const vals = [title, String(b.body || ''), String(b.day || ''), b.active === 0 || b.active === false ? 0 : 1];
+    let savedId;
     if (b.id) {
       db.prepare('UPDATE courses SET title=?, body=?, day=?, active=? WHERE id=?').run(...vals, Number(b.id));
+      savedId = Number(b.id);
     } else {
-      db.prepare('INSERT INTO courses(title, body, day, active, created_at) VALUES(?,?,?,?,?)')
+      const info = db.prepare('INSERT INTO courses(title, body, day, active, created_at) VALUES(?,?,?,?,?)')
         .run(...vals, Date.now());
+      savedId = Number(info.lastInsertRowid);
     }
+    console.log('[admin] course saved', savedId, title, 'active=' + vals[3]);
     return json(res, 200, { ok: true, courses: courseList() });
   }
   if (url.pathname === '/api/admin/courses/delete' && req.method === 'POST') {
@@ -1253,7 +1261,7 @@ async function handler(req, res) {
     if (key === 'POST /api/telegram/webhook') return await webhookHandler(req, res);
 
     if (req.method === 'GET' && url.pathname === '/admin') {
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       res.end(ADMIN_HTML);
       return;
     }
@@ -1278,13 +1286,16 @@ async function handler(req, res) {
       const rel = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
       const file = path.resolve(PUB, rel);
       if (file.startsWith(PUB + path.sep) && fs.existsSync(file) && fs.statSync(file).isFile()) {
-        res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
+        const ext = path.extname(file);
+        const headers = { 'content-type': MIME[ext] || 'application/octet-stream' };
+        if (ext === '.html') headers['cache-control'] = 'no-store';
+        res.writeHead(200, headers);
         fs.createReadStream(file).pipe(res);
         return;
       }
       const index = path.join(PUB, 'index.html');
       if (fs.existsSync(index)) {
-        res.writeHead(200, { 'content-type': MIME['.html'] });
+        res.writeHead(200, { 'content-type': MIME['.html'], 'cache-control': 'no-store' });
         fs.createReadStream(index).pipe(res);
         return;
       }

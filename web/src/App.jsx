@@ -118,6 +118,11 @@ export default function App() {
   }, [refresh]);
 
   useEffect(() => {
+    const t = setInterval(refresh, 30000);
+    return () => clearInterval(t);
+  }, [refresh]);
+
+  useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
