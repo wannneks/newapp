@@ -8,4 +8,5 @@ export const tg = raw || {
   expand() {},
   openInvoice() { alert('Оплата Stars доступна только внутри Telegram'); },
   openTelegramLink(url) { window.open(url, '_blank'); },
+  openLink(url) { window.open(url, '_blank'); },
 };

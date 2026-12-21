@@ -4,6 +4,15 @@ import { api } from './api.js';
 
 const fmtTime = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
 
+const openExternal = (url) => {
+  if (!url) return;
+  try {
+    if (typeof tg.openLink === 'function') { tg.openLink(url); return; }
+    if (typeof tg.openTelegramLink === 'function') { tg.openTelegramLink(url); return; }
+  } catch (e) { /* fall through */ }
+  window.open(url, '_blank');
+};
+
 const MARKET_SYMBOLS = [
   { symbol: '^GSPC', label: 'S&P 500' },
   { symbol: '^IXIC', label: 'NASDAQ' },
@@ -517,7 +526,7 @@ export default function App() {
                 </div>
                 {f.link && (
                   <div style={{ marginTop: 10 }}>
-                    <button onClick={() => tg.openTelegramLink(f.link)}>К сделке ↗</button>
+                    <button onClick={() => openExternal(f.link)}>К сделке ↗</button>
                   </div>
                 )}
               </div>
@@ -620,7 +629,7 @@ export default function App() {
               {w.description && <div className="sub">{w.description}</div>}
               {w.owned
                 ? (w.link
-                  ? <button disabled={busy} onClick={() => tg.openTelegramLink(w.link)}>Открыть вебинар</button>
+                  ? <button disabled={busy} onClick={() => openExternal(w.link)}>Открыть вебинар</button>
                   : <div className="sub">Доступ открыт — ссылка появится позже.</div>)
                 : (
                   <>
