@@ -130,6 +130,21 @@ CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS flip_offers (
+  source TEXT NOT NULL,
+  external_id TEXT NOT NULL,
+  asset TEXT NOT NULL,
+  fiat TEXT NOT NULL,
+  side TEXT NOT NULL,
+  price REAL NOT NULL,
+  min_amount REAL,
+  max_amount REAL,
+  available REAL,
+  advertiser TEXT,
+  link TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (source, external_id)
+);
 `);
 
 const ABOUT_DEFAULT = 'CEO BROKER — мини-приложение, где привычки превращаются в капитал: выполняй ежедневные задания, держи серию, получай искры, следи за рынком и открывай доступ к закрытым вебинарам. Материалы носят образовательный характер и не являются инвестиционной рекомендацией.';
@@ -294,6 +309,8 @@ function stateFor(user, day) {
       assets: REDEEM_ASSETS,
     },
     courses: db.prepare('SELECT id, title, body, day FROM courses WHERE active = 1 ORDER BY id DESC').all(),
+    flips: db.prepare(`SELECT source, asset, fiat, side, price, min_amount, max_amount, available, advertiser, link, updated_at
+      FROM flip_offers ORDER BY asset ASC, side ASC, price ASC`).all(),
     about: aboutText(),
     wallet: { discount: walletDiscount(), topupAmounts: TOPUP_AMOUNTS, topupMin: 10, topupMax: 10000 },
     subs: db.prepare(`SELECT s.id, s.title, s.link, s.reward,
@@ -971,6 +988,139 @@ async function ownerCommand(msg, name, arg) {
   return reply(done ? `${done} ✅` : 'Не понял число. Пример: /give_sparks 999999');
 }
 
+// ---------- P2P flip feed (Binance / Bybit, USD) ----------
+const FLIP_ASSETS = ['BTC', 'ETH', 'SOL', 'USDT'];
+const FLIP_FIAT = 'USD';
+const FLIP_PER_GROUP = 3;
+const FLIP_POLL_MS = 120_000;
+const FLIP_STALE_MS = 15 * 60_000;
+const FLIP_HEADERS = {
+  'content-type': 'application/json',
+  'user-agent': MARKET_HEADERS['user-agent'],
+};
+
+function saveFlipSource(source, rows) {
+  try {
+    db.exec('BEGIN');
+    db.prepare('DELETE FROM flip_offers WHERE source=?').run(source);
+    const ins = db.prepare(`INSERT OR REPLACE INTO flip_offers
+      (source, external_id, asset, fiat, side, price, min_amount, max_amount, available, advertiser, link, updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
+    const now = Date.now();
+    for (const r of rows) {
+      ins.run(source, r.external_id, r.asset, r.fiat, r.side, r.price,
+        r.min_amount ?? null, r.max_amount ?? null, r.available ?? null,
+        r.advertiser || '', r.link || '', now);
+    }
+    db.exec('COMMIT');
+    console.log('[flips]', source, 'offers:', rows.length);
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    console.warn('[flips] save failed:', source, e.message);
+  }
+}
+
+async function fetchBinanceP2P() {
+  const out = [];
+  let ok = 0;
+  for (const asset of FLIP_ASSETS) {
+    for (const [tradeType, side] of [['BUY', 'buy'], ['SELL', 'sell']]) {
+      try {
+        const r = await fetch('https://p2p.binance.com/bapi/c2c/v2/friendly/c2c/adv/search', {
+          method: 'POST',
+          headers: FLIP_HEADERS,
+          body: JSON.stringify({ page: 1, rows: 20, payTypes: [], asset, tradeType, fiat: FLIP_FIAT }),
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!r.ok) { console.warn('[flips] binance', asset, tradeType, 'status', r.status); continue; }
+        const j = await r.json();
+        ok++;
+        const mapped = (j && j.data ? j.data : []).map((x) => {
+          const adv = x.adv || {};
+          const advertiser = x.advertiser || {};
+          return {
+            external_id: String(adv.advNo || ''),
+            asset,
+            fiat: FLIP_FIAT,
+            side,
+            price: Number(adv.price),
+            min_amount: Number(adv.minSingleTransAmount),
+            max_amount: Number(adv.maxSingleTransAmount),
+            available: Number(adv.tradableQuantity || adv.surplusAmount),
+            advertiser: advertiser.nickName || '',
+            link: advertiser.userNo
+              ? `https://p2p.binance.com/en/advertiserDetail?advertiserNo=${advertiser.userNo}`
+              : `https://p2p.binance.com/en/trade/all-payments/${asset}?fiat=${FLIP_FIAT}`,
+          };
+        }).filter((x) => x.external_id && Number.isFinite(x.price) && x.price > 0);
+        const sorted = side === 'buy'
+          ? mapped.sort((a, b) => a.price - b.price)
+          : mapped.sort((a, b) => b.price - a.price);
+        out.push(...sorted.slice(0, FLIP_PER_GROUP));
+      } catch (e) {
+        console.warn('[flips] binance', asset, tradeType, 'failed:', e.message);
+      }
+    }
+  }
+  return { ok, rows: out };
+}
+
+async function fetchBybitP2P() {
+  const out = [];
+  let ok = 0;
+  for (const asset of FLIP_ASSETS) {
+    for (const [apiSide, side] of [['0', 'buy'], ['1', 'sell']]) {
+      try {
+        const r = await fetch('https://api2.bybit.com/fiat/otc/item/online', {
+          method: 'POST',
+          headers: FLIP_HEADERS,
+          body: JSON.stringify({ userId: '', tokenId: asset, currencyId: FLIP_FIAT, paymentMethod: '', side: apiSide, size: '20', page: '1' }),
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!r.ok) { console.warn('[flips] bybit', asset, side, 'status', r.status); continue; }
+        const j = await r.json();
+        ok++;
+        const items = (j && j.result && j.result.items) || [];
+        const mapped = items.map((it) => ({
+          external_id: String(it.id || ''),
+          asset,
+          fiat: FLIP_FIAT,
+          side,
+          price: Number(it.price),
+          min_amount: Number(it.minAmount),
+          max_amount: Number(it.maxAmount),
+          available: Number(it.quantity),
+          advertiser: it.nickName || '',
+          link: `https://www.bybit.com/fiat/trade/otc/?actionType=${apiSide}&token=${asset}&fiat=${FLIP_FIAT}`,
+        })).filter((x) => x.external_id && Number.isFinite(x.price) && x.price > 0);
+        const sorted = side === 'buy'
+          ? mapped.sort((a, b) => a.price - b.price)
+          : mapped.sort((a, b) => b.price - a.price);
+        out.push(...sorted.slice(0, FLIP_PER_GROUP));
+      } catch (e) {
+        console.warn('[flips] bybit', asset, side, 'failed:', e.message);
+      }
+    }
+  }
+  return { ok, rows: out };
+}
+
+let flipRefreshing = false;
+async function refreshFlips() {
+  if (flipRefreshing) return;
+  flipRefreshing = true;
+  try {
+    const [b, by] = await Promise.all([fetchBinanceP2P(), fetchBybitP2P()]);
+    if (b.ok) saveFlipSource('binance', b.rows);
+    if (by.ok) saveFlipSource('bybit', by.rows);
+    db.prepare('DELETE FROM flip_offers WHERE updated_at < ?').run(Date.now() - FLIP_STALE_MS);
+  } catch (e) {
+    console.warn('[flips] refresh failed:', e.message);
+  } finally {
+    flipRefreshing = false;
+  }
+}
+
 async function webhookHandler(req, res) {
   if (WEBHOOK_SECRET && req.headers['x-telegram-bot-api-secret-token'] !== WEBHOOK_SECRET) {
     return send(res, 401);
@@ -1310,3 +1460,6 @@ async function handler(req, res) {
 http.createServer(handler).listen(PORT, () => {
   console.log(`sparks app listening on :${PORT}`);
 });
+
+refreshFlips();
+setInterval(refreshFlips, FLIP_POLL_MS);

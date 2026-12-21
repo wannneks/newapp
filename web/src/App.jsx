@@ -65,6 +65,7 @@ const TABS = [
   { id: 'tasks', label: 'Задания' },
   { id: 'journal', label: 'Ежедневник' },
   { id: 'rates', label: 'Курсы' },
+  { id: 'flips', label: 'Флип' },
   { id: 'wallet', label: 'Кошелёк' },
   { id: 'shop', label: 'Магазин' },
   { id: 'webinars', label: 'Вебинары' },
@@ -87,6 +88,8 @@ export default function App() {
     try { return localStorage.getItem('walletCur') || 'STAR'; } catch { return 'STAR'; }
   });
   const [topupCustom, setTopupCustom] = useState('');
+  const [flipAsset, setFlipAsset] = useState('BTC');
+  const [flipSide, setFlipSide] = useState('buy');
 
   const startApp = useMemo(() => {
     const p = new URLSearchParams(location.search);
@@ -472,6 +475,54 @@ export default function App() {
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {tab === 'flips' && (
+        <div className="list">
+          <div className="chips">
+            {['BTC', 'ETH', 'SOL', 'USDT'].map((a) => (
+              <button key={a} className={flipAsset === a ? 'chip active' : 'chip'} onClick={() => setFlipAsset(a)}>{a}</button>
+            ))}
+          </div>
+          <div className="card">
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button className={flipSide === 'buy' ? 'chip active' : 'chip'} onClick={() => setFlipSide('buy')}>Купить</button>
+              <button className={flipSide === 'sell' ? 'chip active' : 'chip'} onClick={() => setFlipSide('sell')}>Продать</button>
+            </div>
+            <div className="sub" style={{ marginTop: 8 }}>
+              Авто-лента P2P-предложений Binance и Bybit. Цены в USD, обновление каждые ~2 минуты; неактуальные предложения снимаются.
+            </div>
+            <div className="sub">Не инвестиционная рекомендация. Ссылка ведёт на биржу.</div>
+          </div>
+          {(() => {
+            const list = (state.flips || []).filter((f) => f.asset === flipAsset && f.side === flipSide);
+            if (!list.length) {
+              return <div className="card"><div className="sub">Сейчас предложений нет. Лента обновится автоматически.</div></div>;
+            }
+            return list.map((f, idx) => (
+              <div className="card" key={`${f.source}-${f.asset}-${f.side}-${idx}`}>
+                <div className="row">
+                  <div>
+                    <div className="title">{f.asset} · {f.source === 'binance' ? 'Binance P2P' : 'Bybit P2P'}</div>
+                    <div className="sub">{f.side === 'buy' ? 'Продавец' : 'Покупатель'}: {f.advertiser || '—'}</div>
+                    <div className="sub">
+                      лимит ${Number(f.min_amount || 0).toLocaleString('ru-RU')} – ${Number(f.max_amount || 0).toLocaleString('ru-RU')}
+                    </div>
+                  </div>
+                  <div style={{ textAlign: 'right' }}>
+                    <div className="title">${Number(f.price).toLocaleString('ru-RU', { maximumFractionDigits: f.price < 10 ? 4 : 2 })}</div>
+                    <div className="sub">≈ {Math.round(f.price * usdRub).toLocaleString('ru-RU')} ₽</div>
+                  </div>
+                </div>
+                {f.link && (
+                  <div style={{ marginTop: 10 }}>
+                    <button onClick={() => tg.openTelegramLink(f.link)}>К сделке ↗</button>
+                  </div>
+                )}
+              </div>
+            ));
+          })()}
         </div>
       )}
 
