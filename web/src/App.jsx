@@ -71,13 +71,14 @@ function MarketChart({ points, prevClose, up }) {
 
 const TABS = [
   { id: 'home', label: 'Главная' },
+  { id: 'flips', label: 'Флип' },
+  { id: 'orders', label: 'Ордера' },
+  { id: 'wallet', label: 'Кошелёк' },
+  { id: 'webinars', label: 'Вебинары' },
   { id: 'tasks', label: 'Задания' },
   { id: 'journal', label: 'Ежедневник' },
   { id: 'rates', label: 'Курсы' },
-  { id: 'flips', label: 'Флип' },
-  { id: 'wallet', label: 'Кошелёк' },
   { id: 'shop', label: 'Магазин' },
-  { id: 'webinars', label: 'Вебинары' },
   { id: 'season', label: 'Сезон' },
 ];
 
@@ -230,6 +231,46 @@ export default function App() {
       });
     } catch (e) {
       setMsg(e.message);
+      setBusy(false);
+    }
+  }
+
+  async function startDeal(f) {
+    openExternal(f.link);
+    if (busy) return;
+    setBusy(true);
+    try {
+      const r = await api('/api/orders', {
+        method: 'POST',
+        body: JSON.stringify({
+          source: f.source,
+          asset: f.asset,
+          side: f.side,
+          price: f.price,
+          advertiser: f.advertiser,
+          link: f.link,
+        }),
+      });
+      setState(r.state);
+      setMsg('Ордер создан — после обмена отметь сделку в «Ордерах»');
+    } catch (e) {
+      setMsg('Ссылка открыта, но ордер сохранить не удалось');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function completeOrder(id) {
+    if (busy) return;
+    setBusy(true);
+    setMsg('');
+    try {
+      const r = await api('/api/orders/complete', { method: 'POST', body: JSON.stringify({ id }) });
+      setState(r.state);
+      setMsg('Сделка отмечена как проведённая');
+    } catch (e) {
+      setMsg(e.message);
+    } finally {
       setBusy(false);
     }
   }
@@ -526,12 +567,53 @@ export default function App() {
                 </div>
                 {f.link && (
                   <div style={{ marginTop: 10 }}>
-                    <button onClick={() => openExternal(f.link)}>К сделке ↗</button>
+                    <button onClick={() => startDeal(f)}>К сделке ↗</button>
                   </div>
                 )}
               </div>
             ));
           })()}
+        </div>
+      )}
+
+      {tab === 'orders' && (
+        <div className="list">
+          <div className="card">
+            <div className="title">Ордера</div>
+            <div className="sub">
+              Здесь все сделки, открытые через «Флип». После обмена на бирже отметь сделку проведённой.
+            </div>
+          </div>
+          {(state.orders || []).length === 0 && (
+            <div className="card"><div className="sub">Ордеров пока нет — открой предложение во «Флипе».</div></div>
+          )}
+          {(state.orders || []).map((o) => (
+            <div className="card" key={o.id}>
+              <div className="row">
+                <div>
+                  <div className="title">{o.asset} · {o.side === 'buy' ? 'Покупка' : 'Продажа'}</div>
+                  <div className="sub">{o.source === 'binance' ? 'Binance P2P' : 'Bybit P2P'} · {o.advertiser || '—'}</div>
+                  <div className="sub">{new Date(o.created_at).toLocaleString('ru-RU')}</div>
+                </div>
+                <div style={{ textAlign: 'right' }}>
+                  <div className="title">${Number(o.price).toLocaleString('ru-RU', { maximumFractionDigits: o.price < 10 ? 4 : 2 })}</div>
+                  <div className="sub" style={{ color: o.status === 'done' ? '#34c759' : 'var(--hint)' }}>
+                    {o.status === 'done' ? 'Проведена ✓' : 'Открыта'}
+                  </div>
+                </div>
+              </div>
+              {o.status !== 'done' && (
+                <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                  <button disabled={busy} onClick={() => completeOrder(o.id)}>Сделка проведена</button>
+                  {o.link && (
+                    <button disabled={busy} onClick={() => openExternal(o.link)} style={{ background: '#2b3442' }}>
+                      К сделке ↗
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          ))}
         </div>
       )}
 

@@ -145,6 +145,19 @@ CREATE TABLE IF NOT EXISTS flip_offers (
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (source, external_id)
 );
+CREATE TABLE IF NOT EXISTS trade_orders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  source TEXT NOT NULL,
+  asset TEXT NOT NULL,
+  side TEXT NOT NULL,
+  price REAL NOT NULL,
+  advertiser TEXT,
+  link TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'open',
+  created_at INTEGER NOT NULL,
+  completed_at INTEGER
+);
 `);
 
 const ABOUT_DEFAULT = 'CEO BROKER — мини-приложение, где привычки превращаются в капитал: выполняй ежедневные задания, держи серию, получай искры, следи за рынком и открывай доступ к закрытым вебинарам. Материалы носят образовательный характер и не являются инвестиционной рекомендацией.';
@@ -311,6 +324,8 @@ function stateFor(user, day) {
     courses: db.prepare('SELECT id, title, body, day FROM courses WHERE active = 1 ORDER BY id DESC').all(),
     flips: db.prepare(`SELECT source, asset, fiat, side, price, min_amount, max_amount, available, advertiser, link, updated_at
       FROM flip_offers ORDER BY asset ASC, side ASC, price ASC`).all(),
+    orders: db.prepare(`SELECT id, source, asset, side, price, advertiser, link, status, created_at, completed_at
+      FROM trade_orders WHERE user_id = ? ORDER BY id DESC LIMIT 100`).all(user.id),
     about: aboutText(),
     wallet: { discount: walletDiscount(), topupAmounts: TOPUP_AMOUNTS, topupMin: 10, topupMax: 10000 },
     subs: db.prepare(`SELECT s.id, s.title, s.link, s.reward,
@@ -519,6 +534,39 @@ async function subHandler(req, res) {
     db.prepare('UPDATE users SET sparks = sparks + ? WHERE id=?').run(sub.reward, req.user.id);
   }
   json(res, 200, { ok: true, gained: info.changes ? sub.reward : 0, state: stateFor(getUser(req.user.id), dayOf()) });
+}
+
+async function createOrderHandler(req, res) {
+  const b = await readBody(req);
+  const source = String(b.source || '');
+  const asset = String(b.asset || '').slice(0, 20);
+  const side = b.side === 'sell' ? 'sell' : 'buy';
+  const price = Number(b.price);
+  if (!['binance', 'bybit'].includes(source) || !asset || !Number.isFinite(price) || price <= 0) {
+    return json(res, 400, { error: 'bad_offer' });
+  }
+  const advertiser = String(b.advertiser || '').slice(0, 80);
+  const link = String(b.link || '').slice(0, 500);
+  const existing = db.prepare(`SELECT id FROM trade_orders
+    WHERE user_id=? AND source=? AND asset=? AND side=? AND status='open' AND ABS(price - ?) < 0.000001 AND created_at > ?`)
+    .get(req.user.id, source, asset, side, price, Date.now() - 10 * 60_000);
+  if (existing) {
+    return json(res, 200, { ok: true, id: existing.id, state: stateFor(getUser(req.user.id), dayOf()) });
+  }
+  const info = db.prepare(`INSERT INTO trade_orders(user_id, source, asset, side, price, advertiser, link, status, created_at)
+    VALUES (?,?,?,?,?,?,?,'open',?)`).run(req.user.id, source, asset, side, price, advertiser, link, Date.now());
+  json(res, 200, { ok: true, id: Number(info.lastInsertRowid), state: stateFor(getUser(req.user.id), dayOf()) });
+}
+
+async function completeOrderHandler(req, res) {
+  const b = await readBody(req);
+  const id = Number(b.id);
+  const order = db.prepare('SELECT * FROM trade_orders WHERE id=? AND user_id=?').get(id, req.user.id);
+  if (!order) return json(res, 404, { error: 'order_not_found' });
+  if (order.status !== 'done') {
+    db.prepare("UPDATE trade_orders SET status='done', completed_at=? WHERE id=?").run(Date.now(), id);
+  }
+  json(res, 200, { ok: true, state: stateFor(getUser(req.user.id), dayOf()) });
 }
 
 async function buyBalanceHandler(req, res) {
@@ -1378,6 +1426,22 @@ async function adminApi(req, res, url) {
     return json(res, 200, { ok: true, discount });
   }
 
+  const orderList = () => db.prepare(`SELECT o.*, u.first_name, u.username FROM trade_orders o
+    LEFT JOIN users u ON u.id = o.user_id ORDER BY o.id DESC LIMIT 200`).all();
+  if (url.pathname === '/api/admin/orders' && req.method === 'GET') {
+    return json(res, 200, { orders: orderList() });
+  }
+  if (url.pathname === '/api/admin/orders/complete' && req.method === 'POST') {
+    const b = await readBody(req);
+    db.prepare("UPDATE trade_orders SET status='done', completed_at=? WHERE id=?").run(Date.now(), Number(b.id));
+    return json(res, 200, { ok: true, orders: orderList() });
+  }
+  if (url.pathname === '/api/admin/orders/delete' && req.method === 'POST') {
+    const b = await readBody(req);
+    db.prepare('DELETE FROM trade_orders WHERE id=?').run(Number(b.id));
+    return json(res, 200, { ok: true, orders: orderList() });
+  }
+
   return json(res, 404, { error: 'not_found' });
 }
 
@@ -1388,6 +1452,8 @@ const AUTHED = {
   'POST /api/action': actionHandler,
   'POST /api/invoice': invoiceHandler,
   'POST /api/sub': subHandler,
+  'POST /api/orders': createOrderHandler,
+  'POST /api/orders/complete': completeOrderHandler,
   'POST /api/buy-with-balance': buyBalanceHandler,
   'POST /api/redeem': redeemHandler,
 };

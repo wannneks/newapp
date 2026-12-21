@@ -71,12 +71,16 @@
     <button type="submit">Сохранить скидку</button>
   </form>
 
+  <h2>Ордера (сделки из Флипа)</h2>
+  <div id="orderlist"></div>
+
   <p><button onclick="logout()" style="background:#555">Выйти</button></p>
 </div>
 <script>
 let items = [];
 let subs = [];
 let courses = [];
+let orders = [];
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 async function call(path, body) {
   const key = localStorage.getItem('adminKey') || '';
@@ -118,6 +122,7 @@ async function show() {
     await showCourses();
     await showAbout();
     await showWallet();
+    await showOrders();
   } catch (e) {
     if (e.message === 'Неверный пароль админки') {
       localStorage.removeItem('adminKey');
@@ -189,6 +194,31 @@ async function saveAbout() {
   } catch (e) {
     alert('Ошибка: ' + e.message);
   }
+}
+async function showOrders() {
+  const d = await call('/api/admin/orders');
+  orders = d.orders || [];
+  document.getElementById('orderlist').innerHTML = orders.map((o) => `
+    <div class="card">
+      <b>${esc(o.asset)} · ${o.side === 'buy' ? 'покупка' : 'продажа'}</b>
+      <span style="color:#99a">· ${o.status === 'done' ? 'проведена' : 'открыта'} · id ${o.id}</span>
+      <div style="font-size:13px;color:#99a">${esc(o.source)} · $${Number(o.price).toLocaleString('ru-RU')} · ${esc(o.advertiser)}</div>
+      <div style="font-size:12px;color:#99a">пользователь: ${esc(o.username || o.first_name || '')} (${o.user_id}) · ${new Date(o.created_at).toLocaleString('ru-RU')}</div>
+      <div style="font-size:12px;color:#99a;word-break:break-all">${esc(o.link)}</div>
+      <div style="margin-top:6px">
+        ${o.status !== 'done' ? `<button onclick="doneOrder(${o.id})">Проведена</button>` : ''}
+        <button onclick="delOrder(${o.id})" style="background:#b33">Удалить</button>
+      </div>
+    </div>`).join('') || '<p>Пока пусто.</p>';
+}
+async function doneOrder(id) {
+  try { await call('/api/admin/orders/complete', { id }); await showOrders(); }
+  catch (e) { alert('Ошибка: ' + e.message); }
+}
+async function delOrder(id) {
+  if (!confirm('Удалить ордер?')) return;
+  try { await call('/api/admin/orders/delete', { id }); await showOrders(); }
+  catch (e) { alert('Ошибка: ' + e.message); }
 }
 async function showWallet() {
   try {
