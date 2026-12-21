@@ -71,7 +71,7 @@ function MarketChart({ points, prevClose, up }) {
 
 const TABS = [
   { id: 'home', label: 'Главная' },
-  { id: 'flips', label: 'Флип' },
+  { id: 'flips', label: 'P2P' },
   { id: 'orders', label: 'Ордера' },
   { id: 'wallet', label: 'Кошелёк' },
   { id: 'webinars', label: 'Вебинары' },
@@ -100,6 +100,7 @@ export default function App() {
   const [topupCustom, setTopupCustom] = useState('');
   const [flipAsset, setFlipAsset] = useState('BTC');
   const [flipSide, setFlipSide] = useState('buy');
+  const [proofDrafts, setProofDrafts] = useState({});
 
   const startApp = useMemo(() => {
     const p = new URLSearchParams(location.search);
@@ -260,16 +261,21 @@ export default function App() {
     }
   }
 
-  async function completeOrder(id) {
+  async function submitProof(id) {
+    const proof = String(proofDrafts[id] || '').trim();
+    if (!proof) {
+      setMsg('Укажи ID ордера или ссылку на сделку');
+      return;
+    }
     if (busy) return;
     setBusy(true);
     setMsg('');
     try {
-      const r = await api('/api/orders/complete', { method: 'POST', body: JSON.stringify({ id }) });
+      const r = await api('/api/orders/complete', { method: 'POST', body: JSON.stringify({ id, proof }) });
       setState(r.state);
-      setMsg('Сделка отмечена как проведённая');
+      setMsg('Отправлено на проверку');
     } catch (e) {
-      setMsg(e.message);
+      setMsg(e.message === 'proof_required' ? 'Укажи ID ордера или ссылку на сделку' : e.message);
     } finally {
       setBusy(false);
     }
@@ -581,39 +587,64 @@ export default function App() {
           <div className="card">
             <div className="title">Ордера</div>
             <div className="sub">
-              Здесь все сделки, открытые через «Флип». После обмена на бирже отметь сделку проведённой.
+              Здесь все сделки, открытые через «P2P». После обмена на бирже укажи ID ордера / ссылку на сделку — админ подтвердит её.
             </div>
           </div>
           {(state.orders || []).length === 0 && (
             <div className="card"><div className="sub">Ордеров пока нет — открой предложение во «Флипе».</div></div>
           )}
-          {(state.orders || []).map((o) => (
-            <div className="card" key={o.id}>
-              <div className="row">
-                <div>
-                  <div className="title">{o.asset} · {o.side === 'buy' ? 'Покупка' : 'Продажа'}</div>
-                  <div className="sub">{o.source === 'binance' ? 'Binance P2P' : 'Bybit P2P'} · {o.advertiser || '—'}</div>
-                  <div className="sub">{new Date(o.created_at).toLocaleString('ru-RU')}</div>
-                </div>
-                <div style={{ textAlign: 'right' }}>
-                  <div className="title">${Number(o.price).toLocaleString('ru-RU', { maximumFractionDigits: o.price < 10 ? 4 : 2 })}</div>
-                  <div className="sub" style={{ color: o.status === 'done' ? '#34c759' : 'var(--hint)' }}>
-                    {o.status === 'done' ? 'Проведена ✓' : 'Открыта'}
+          {(state.orders || []).map((o) => {
+            const statusText = o.status === 'done' ? 'Проведена ✓'
+              : o.status === 'pending' ? 'На проверке'
+                : o.status === 'rejected' ? 'Отклонена'
+                  : 'Открыта';
+            const statusColor = o.status === 'done' ? '#34c759'
+              : o.status === 'rejected' ? '#ff453a'
+                : 'var(--hint)';
+            return (
+              <div className="card" key={o.id}>
+                <div className="row">
+                  <div>
+                    <div className="title">{o.asset} · {o.side === 'buy' ? 'Покупка' : 'Продажа'}</div>
+                    <div className="sub">{o.source === 'binance' ? 'Binance P2P' : 'Bybit P2P'} · {o.advertiser || '—'}</div>
+                    <div className="sub">{new Date(o.created_at).toLocaleString('ru-RU')}</div>
+                  </div>
+                  <div style={{ textAlign: 'right' }}>
+                    <div className="title">${Number(o.price).toLocaleString('ru-RU', { maximumFractionDigits: o.price < 10 ? 4 : 2 })}</div>
+                    <div className="sub" style={{ color: statusColor }}>{statusText}</div>
                   </div>
                 </div>
-              </div>
-              {o.status !== 'done' && (
-                <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
-                  <button disabled={busy} onClick={() => completeOrder(o.id)}>Сделка проведена</button>
-                  {o.link && (
+                {o.proof && <div className="sub">Подтверждение: {o.proof}</div>}
+                {o.status === 'open' && (
+                  <>
+                    <div style={{ marginTop: 10 }}>
+                      <input
+                        value={proofDrafts[o.id] || ''}
+                        onChange={(e) => setProofDrafts({ ...proofDrafts, [o.id]: e.target.value })}
+                        placeholder="ID ордера или ссылка на сделку"
+                        style={{ width: '100%', boxSizing: 'border-box', background: '#0f1115', color: 'var(--text)', border: '1px solid #2a2f3a', borderRadius: 10, padding: '9px 10px', fontSize: 13 }}
+                      />
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                      <button disabled={busy} onClick={() => submitProof(o.id)}>Отправить на проверку</button>
+                      {o.link && (
+                        <button disabled={busy} onClick={() => openExternal(o.link)} style={{ background: '#2b3442' }}>
+                          К сделке ↗
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
+                {o.status === 'rejected' && o.link && (
+                  <div style={{ marginTop: 8 }}>
                     <button disabled={busy} onClick={() => openExternal(o.link)} style={{ background: '#2b3442' }}>
                       К сделке ↗
                     </button>
-                  )}
-                </div>
-              )}
-            </div>
-          ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
 

@@ -155,6 +155,7 @@ CREATE TABLE IF NOT EXISTS trade_orders (
   advertiser TEXT,
   link TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'open',
+  proof TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   completed_at INTEGER
 );
@@ -177,6 +178,8 @@ const walletDiscount = () => {
 const userColNames = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
 if (!userColNames.includes('balance')) db.exec('ALTER TABLE users ADD COLUMN balance INTEGER NOT NULL DEFAULT 0');
 if (!userColNames.includes('ton')) db.exec('ALTER TABLE users ADD COLUMN ton INTEGER NOT NULL DEFAULT 0');
+const orderColNames = db.prepare('PRAGMA table_info(trade_orders)').all().map((c) => c.name);
+if (!orderColNames.includes('proof')) db.exec("ALTER TABLE trade_orders ADD COLUMN proof TEXT NOT NULL DEFAULT ''");
 
 // ---------- time helpers (day boundary uses TZ_OFFSET_HOURS) ----------
 const dayOf = (ms = Date.now()) => new Date(ms + OFF).toISOString().slice(0, 10);
@@ -324,7 +327,7 @@ function stateFor(user, day) {
     courses: db.prepare('SELECT id, title, body, day FROM courses WHERE active = 1 ORDER BY id DESC').all(),
     flips: db.prepare(`SELECT source, asset, fiat, side, price, min_amount, max_amount, available, advertiser, link, updated_at
       FROM flip_offers ORDER BY asset ASC, side ASC, price ASC`).all(),
-    orders: db.prepare(`SELECT id, source, asset, side, price, advertiser, link, status, created_at, completed_at
+    orders: db.prepare(`SELECT id, source, asset, side, price, advertiser, link, status, proof, created_at, completed_at
       FROM trade_orders WHERE user_id = ? ORDER BY id DESC LIMIT 100`).all(user.id),
     about: aboutText(),
     wallet: { discount: walletDiscount(), topupAmounts: TOPUP_AMOUNTS, topupMin: 10, topupMax: 10000 },
@@ -563,9 +566,10 @@ async function completeOrderHandler(req, res) {
   const id = Number(b.id);
   const order = db.prepare('SELECT * FROM trade_orders WHERE id=? AND user_id=?').get(id, req.user.id);
   if (!order) return json(res, 404, { error: 'order_not_found' });
-  if (order.status !== 'done') {
-    db.prepare("UPDATE trade_orders SET status='done', completed_at=? WHERE id=?").run(Date.now(), id);
-  }
+  const proof = String(b.proof || '').trim().slice(0, 500);
+  if (!proof) return json(res, 400, { error: 'proof_required' });
+  if (order.status === 'done') return json(res, 409, { error: 'already_done' });
+  db.prepare("UPDATE trade_orders SET status='pending', proof=?, completed_at=NULL WHERE id=?").run(proof, id);
   json(res, 200, { ok: true, state: stateFor(getUser(req.user.id), dayOf()) });
 }
 
@@ -1434,6 +1438,11 @@ async function adminApi(req, res, url) {
   if (url.pathname === '/api/admin/orders/complete' && req.method === 'POST') {
     const b = await readBody(req);
     db.prepare("UPDATE trade_orders SET status='done', completed_at=? WHERE id=?").run(Date.now(), Number(b.id));
+    return json(res, 200, { ok: true, orders: orderList() });
+  }
+  if (url.pathname === '/api/admin/orders/reject' && req.method === 'POST') {
+    const b = await readBody(req);
+    db.prepare("UPDATE trade_orders SET status='rejected', completed_at=NULL WHERE id=?").run(Number(b.id));
     return json(res, 200, { ok: true, orders: orderList() });
   }
   if (url.pathname === '/api/admin/orders/delete' && req.method === 'POST') {

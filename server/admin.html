@@ -71,7 +71,7 @@
     <button type="submit">Сохранить скидку</button>
   </form>
 
-  <h2>Ордера (сделки из Флипа)</h2>
+  <h2>Ордера (сделки из P2P)</h2>
   <div id="orderlist"></div>
 
   <p><button onclick="logout()" style="background:#555">Выйти</button></p>
@@ -198,18 +198,27 @@ async function saveAbout() {
 async function showOrders() {
   const d = await call('/api/admin/orders');
   orders = d.orders || [];
-  document.getElementById('orderlist').innerHTML = orders.map((o) => `
+  document.getElementById('orderlist').innerHTML = orders.map((o) => {
+    const st = o.status === 'done' ? 'проведена' : o.status === 'pending' ? 'на проверке' : o.status === 'rejected' ? 'отклонена' : 'открыта';
+    return `
     <div class="card">
       <b>${esc(o.asset)} · ${o.side === 'buy' ? 'покупка' : 'продажа'}</b>
-      <span style="color:#99a">· ${o.status === 'done' ? 'проведена' : 'открыта'} · id ${o.id}</span>
+      <span style="color:#99a">· ${st} · id ${o.id}</span>
       <div style="font-size:13px;color:#99a">${esc(o.source)} · $${Number(o.price).toLocaleString('ru-RU')} · ${esc(o.advertiser)}</div>
       <div style="font-size:12px;color:#99a">пользователь: ${esc(o.username || o.first_name || '')} (${o.user_id}) · ${new Date(o.created_at).toLocaleString('ru-RU')}</div>
-      <div style="font-size:12px;color:#99a;word-break:break-all">${esc(o.link)}</div>
+      <div style="font-size:12px;color:#99a;word-break:break-all">ссылка: ${esc(o.link)}</div>
+      <div style="font-size:12px;color:#ffd166;word-break:break-all">подтверждение: ${esc(o.proof)}</div>
       <div style="margin-top:6px">
-        ${o.status !== 'done' ? `<button onclick="doneOrder(${o.id})">Проведена</button>` : ''}
+        ${o.status !== 'done' ? `<button onclick="doneOrder(${o.id})">Подтвердить</button>` : ''}
+        ${o.status !== 'rejected' ? `<button onclick="rejectOrder(${o.id})" style="background:#b8860b">Отклонить</button>` : ''}
         <button onclick="delOrder(${o.id})" style="background:#b33">Удалить</button>
       </div>
-    </div>`).join('') || '<p>Пока пусто.</p>';
+    </div>`;
+  }).join('') || '<p>Пока пусто.</p>';
+}
+async function rejectOrder(id) {
+  try { await call('/api/admin/orders/reject', { id }); await showOrders(); }
+  catch (e) { alert('Ошибка: ' + e.message); }
 }
 async function doneOrder(id) {
   try { await call('/api/admin/orders/complete', { id }); await showOrders(); }
