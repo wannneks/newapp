@@ -310,8 +310,8 @@ export default function App() {
       setMsg('Сначала подключите TON-кошелёк');
       return;
     }
-    if (!Number.isFinite(amount) || amount < state.ton.min || amount > state.ton.max) {
-      setMsg(`Сумма от ${state.ton.min} до ${state.ton.max} TON`);
+    if (!Number.isFinite(amount) || amount < state.ton.depositMin || amount > state.ton.max) {
+      setMsg(`Сумма от ${state.ton.depositMin} до ${state.ton.max} TON`);
       return;
     }
     setBusy(true);
@@ -357,7 +357,7 @@ export default function App() {
     } catch (e) {
       const map = {
         not_enough_ton: 'Недостаточно TON на балансе',
-        amount_range: `Сумма от ${state.ton.min} до ${state.ton.max} TON`,
+        amount_range: `Сумма от ${state.ton.withdrawMin} до ${state.ton.max} TON`,
         address_required: 'Укажите TON-адрес',
       };
       setMsg(map[e.message] || e.message);
@@ -1044,7 +1044,7 @@ export default function App() {
               ? <div className="sub" style={{ wordBreak: 'break-all' }}>Подключён: {userFriendlyAddress}</div>
               : <div className="sub">Кошелёк не подключён</div>}
             <div className="sub" style={{ marginTop: 8 }}>
-              Пополнение: от {state.ton.min} до {state.ton.max} TON · комиссия {state.ton.depositFee}%. Баланс TON: {(u.ton || 0).toLocaleString('ru-RU')} TON.
+              Пополнение: от {state.ton.depositMin} до {state.ton.max} TON · комиссия {state.ton.feesEnabled ? state.ton.depositFee : 0}%. Баланс TON: {(u.ton || 0).toLocaleString('ru-RU')} TON.
             </div>
             <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
               <input
@@ -1052,7 +1052,7 @@ export default function App() {
                 inputMode="decimal"
                 value={tonAmount}
                 onChange={(e) => setTonAmount(e.target.value)}
-                placeholder={`Сумма TON (от ${state.ton.min})`}
+                placeholder={`Сумма TON (от ${state.ton.depositMin})`}
                 style={{ flex: 1, minWidth: 0, background: '#0f1115', color: 'var(--text)', border: '1px solid #2a2f3a', borderRadius: 10, padding: '9px 10px', fontSize: 13 }}
               />
               <button disabled={busy || !userFriendlyAddress} onClick={depositTon}>Пополнить</button>
@@ -1063,7 +1063,7 @@ export default function App() {
           <div className="card">
             <div className="title">Вывод TON</div>
             <div className="sub">
-              Комиссия {state.ton.withdrawFee}% · мин {state.ton.min} · макс {state.ton.max} TON. Выплата выполняется вручную.
+              Комиссия {state.ton.feesEnabled ? state.ton.withdrawFee : 0}% · мин {state.ton.withdrawMin} · макс {state.ton.max} TON. Выплата выполняется вручную.
             </div>
             <div style={{ marginTop: 8 }}>
               <input
@@ -1100,7 +1100,7 @@ export default function App() {
           <div className="card">
             <div className="title">Купить GRAM</div>
             <div className="sub">
-              Курс: 1 GRAM = {state.ton.gramPrice} TON · комиссия {state.ton.gramFee}%. Оплата с TON-баланса.
+              Курс: 1 GRAM = {state.ton.gramPrice} TON · комиссия {state.ton.feesEnabled ? state.ton.gramFee : 0}%. Оплата с TON-баланса.
             </div>
             <div className="sub">
               У тебя: {(u.ton || 0).toLocaleString('ru-RU')} TON · {(u.gram || 0).toLocaleString('ru-RU')} GRAM
@@ -1118,7 +1118,8 @@ export default function App() {
             </div>
             {Number(gramAmount) > 0 && (() => {
               const cost = Math.round(Number(gramAmount) * Number(state.ton.gramPrice) * 1e6) / 1e6;
-              const fee = Math.round(cost * Number(state.ton.gramFee) * 100) / 10000;
+              const gramFeePct = state.ton.feesEnabled ? Number(state.ton.gramFee) : 0;
+              const fee = Math.round(cost * gramFeePct * 100) / 10000;
               const total = Math.round((cost + fee) * 1e6) / 1e6;
               return <div className="sub">Стоимость: {cost} TON + комиссия {fee} TON = {total} TON</div>;
             })()}

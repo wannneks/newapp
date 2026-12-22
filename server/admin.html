@@ -73,11 +73,14 @@
     <label>Кошелёк для приёма TON (и комиссий)</label><input name="wallet" placeholder="UQ...">
     <label>Комиссия за ввод, %</label><input name="depositFee" type="number" step="any" min="0" max="50" value="5">
     <label>Комиссия за вывод, %</label><input name="withdrawFee" type="number" step="any" min="0" max="50" value="5">
-    <label>Минимум TON</label><input name="min" type="number" step="any" min="0.1" value="3">
-    <label>Максимум TON</label><input name="max" type="number" step="any" min="0.1" value="150">
+    <label>Минимум пополнения, TON</label><input name="depositMin" type="number" step="any" min="0.01" value="0.1">
+    <label>Минимум вывода, TON</label><input name="withdrawMin" type="number" step="any" min="0.01" value="3">
+    <label>Максимум TON (за операцию)</label><input name="max" type="number" step="any" min="0.01" value="150">
     <label>Курс: 1 GRAM = сколько TON</label><input name="gramPrice" type="number" step="any" min="0.000001" value="1">
     <label>Комиссия за покупку GRAM, %</label><input name="gramFee" type="number" step="any" min="0" max="50" value="5">
+    <label style="display:flex;align-items:center;gap:8px;margin:8px 0"><input type="checkbox" name="feesEnabled" style="width:auto;margin:0"> Комиссии включены</label>
     <button type="submit">Сохранить TON-настройки</button>
+    <button type="button" id="feestoggle" onclick="toggleFees()" style="background:#b8860b">Выключить все комиссии</button>
   </form>
   <h2>Вывод TON (заявки)</h2>
   <div id="tonwithdrawals"></div>
@@ -220,6 +223,7 @@ async function saveAbout() {
     alert('Ошибка: ' + e.message);
   }
 }
+let currentFeesEnabled = true;
 async function showTonSettings() {
   const d = await call('/api/admin/ton/settings');
   const s = d.settings || {};
@@ -228,10 +232,16 @@ async function showTonSettings() {
   f.elements.wallet.value = s.wallet || '';
   f.elements.depositFee.value = s.depositFee;
   f.elements.withdrawFee.value = s.withdrawFee;
-  f.elements.min.value = s.min;
+  f.elements.depositMin.value = s.depositMin;
+  f.elements.withdrawMin.value = s.withdrawMin;
   f.elements.max.value = s.max;
   f.elements.gramPrice.value = s.gramPrice;
   f.elements.gramFee.value = s.gramFee;
+  currentFeesEnabled = s.feesEnabled !== false;
+  const box = f.elements.feesEnabled;
+  if (box) box.checked = currentFeesEnabled;
+  const btn = document.getElementById('feestoggle');
+  if (btn) btn.textContent = currentFeesEnabled ? 'Выключить все комиссии' : 'Включить все комиссии';
 }
 async function saveTon(e) {
   e.preventDefault();
@@ -241,15 +251,27 @@ async function saveTon(e) {
       wallet: f.get('wallet'),
       depositFee: Number(f.get('depositFee')),
       withdrawFee: Number(f.get('withdrawFee')),
-      min: Number(f.get('min')),
+      depositMin: Number(f.get('depositMin')),
+      withdrawMin: Number(f.get('withdrawMin')),
       max: Number(f.get('max')),
       gramPrice: Number(f.get('gramPrice')),
       gramFee: Number(f.get('gramFee')),
+      feesEnabled: f.get('feesEnabled') === 'on',
     });
     await showTonSettings();
     alert('Настройки TON сохранены ✅');
   } catch (err) {
     alert('Ошибка: ' + err.message);
+  }
+}
+async function toggleFees() {
+  try {
+    const d = await call('/api/admin/ton/fees', { enabled: !currentFeesEnabled });
+    currentFeesEnabled = d.settings ? d.settings.feesEnabled : !currentFeesEnabled;
+    await showTonSettings();
+    alert(currentFeesEnabled ? 'Комиссии включены' : 'Все комиссии выключены');
+  } catch (e) {
+    alert('Ошибка: ' + e.message);
   }
 }
 async function showTonWithdrawals() {

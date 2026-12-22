@@ -225,10 +225,13 @@ const tonSettings = () => ({
   wallet: (db.prepare("SELECT value FROM settings WHERE key = 'ton_wallet'").get() || {}).value || TON_WALLET_DEFAULT,
   depositFee: numSetting('ton_deposit_fee', 5),
   withdrawFee: numSetting('ton_withdraw_fee', 5),
-  min: numSetting('ton_min', 3),
+  depositMin: numSetting('ton_deposit_min', 0.1),
+  withdrawMin: numSetting('ton_withdraw_min', 3),
+  min: numSetting('ton_deposit_min', 0.1),
   max: numSetting('ton_max', 150),
   gramPrice: numSetting('gram_price_ton', 1),
   gramFee: numSetting('gram_fee', 5),
+  feesEnabled: numSetting('fees_enabled', 1) !== 0,
 });
 
 const OLD_TON_WALLET = 'UQCYuK0NhXTrYcT5VMJxyu30pWwfRXIB8Ti1pehvX94hS8gc';
@@ -748,14 +751,15 @@ async function tonDepositHandler(req, res) {
   const wallet = String(b.wallet || '').trim();
   const cfg = tonSettings();
   if (!wallet) return json(res, 400, { error: 'wallet_required' });
-  if (!Number.isFinite(amount) || amount < cfg.min || amount > cfg.max) {
-    return json(res, 400, { error: 'amount_range', min: cfg.min, max: cfg.max });
+  if (!Number.isFinite(amount) || amount < cfg.depositMin || amount > cfg.max) {
+    return json(res, 400, { error: 'amount_range', min: cfg.depositMin, max: cfg.max });
   }
-  const fee = Math.round(amount * cfg.depositFee * 100) / 10000;
+  const depositFeePct = cfg.feesEnabled ? cfg.depositFee : 0;
+  const fee = Math.round(amount * depositFeePct * 100) / 10000;
   const credit = Math.round((amount - fee) * 1e6) / 1e6;
   const raw = await tonAccountRaw(wallet);
   const info = db.prepare(`INSERT INTO ton_deposits(user_id, from_raw, from_friendly, wallet, amount, fee_percent, credit, status, created_at)
-    VALUES (?,?,?,?,?,?,?,'pending',?)`).run(req.user.id, raw || '', wallet, cfg.wallet, amount, cfg.depositFee, credit, Date.now());
+    VALUES (?,?,?,?,?,?,?,'pending',?)`).run(req.user.id, raw || '', wallet, cfg.wallet, amount, depositFeePct, credit, Date.now());
   setTimeout(() => { verifyTonDeposits().catch(() => {}); }, 6000);
   json(res, 200, { ok: true, id: Number(info.lastInsertRowid), amount, fee, credit });
 }
@@ -766,10 +770,11 @@ async function tonWithdrawHandler(req, res) {
   const address = String(b.address || '').trim();
   const cfg = tonSettings();
   if (!address) return json(res, 400, { error: 'address_required' });
-  if (!Number.isFinite(amount) || amount < cfg.min || amount > cfg.max) {
-    return json(res, 400, { error: 'amount_range', min: cfg.min, max: cfg.max });
+  if (!Number.isFinite(amount) || amount < cfg.withdrawMin || amount > cfg.max) {
+    return json(res, 400, { error: 'amount_range', min: cfg.withdrawMin, max: cfg.max });
   }
-  const fee = Math.round(amount * cfg.withdrawFee * 100) / 10000;
+  const withdrawFeePct = cfg.feesEnabled ? cfg.withdrawFee : 0;
+  const fee = Math.round(amount * withdrawFeePct * 100) / 10000;
   const total = Math.round((amount + fee) * 1e6) / 1e6;
   const user = getUser(req.user.id);
   if ((user.ton || 0) + 1e-9 < total) return json(res, 400, { error: 'not_enough_ton' });
@@ -820,7 +825,8 @@ async function buyGramHandler(req, res) {
   const cfg = tonSettings();
   if (!Number.isFinite(amount) || amount <= 0) return json(res, 400, { error: 'bad_amount' });
   const cost = Math.round(amount * cfg.gramPrice * 1e6) / 1e6;
-  const fee = Math.round(cost * cfg.gramFee * 100) / 10000;
+  const gramFeePct = cfg.feesEnabled ? cfg.gramFee : 0;
+  const fee = Math.round(cost * gramFeePct * 100) / 10000;
   const total = Math.round((cost + fee) * 1e6) / 1e6;
   const user = getUser(req.user.id);
   if ((user.ton || 0) + 1e-9 < total) return json(res, 400, { error: 'not_enough_ton' });
@@ -1760,22 +1766,32 @@ async function adminApi(req, res, url) {
   if (url.pathname === '/api/admin/ton/settings' && req.method === 'GET') {
     return json(res, 200, { settings: tonSettings() });
   }
+  if (url.pathname === '/api/admin/ton/fees' && req.method === 'POST') {
+    const b = await readBody(req);
+    const enabled = b.enabled === 0 || b.enabled === false || b.enabled === '0' ? 0 : 1;
+    setSetting('fees_enabled', enabled);
+    return json(res, 200, { ok: true, settings: tonSettings() });
+  }
   if (url.pathname === '/api/admin/ton/settings/save' && req.method === 'POST') {
     const b = await readBody(req);
     const wallet = String(b.wallet || '').trim();
     const depositFee = Math.max(0, Math.min(50, Number(b.depositFee) || 0));
     const withdrawFee = Math.max(0, Math.min(50, Number(b.withdrawFee) || 0));
-    const min = Math.max(0.1, Number(b.min) || 3);
-    const max = Math.max(min, Number(b.max) || 150);
+    const depositMin = Math.max(0.01, Number(b.depositMin) || 0.1);
+    const withdrawMin = Math.max(0.01, Number(b.withdrawMin) || 3);
+    const max = Math.max(Math.max(depositMin, withdrawMin), Number(b.max) || 150);
     const gramPrice = Math.max(0.000001, Number(b.gramPrice) || 1);
     const gramFee = Math.max(0, Math.min(50, Number(b.gramFee) || 0));
+    const feesEnabled = b.feesEnabled === 0 || b.feesEnabled === false || b.feesEnabled === '0' ? 0 : 1;
     setSetting('ton_wallet', wallet);
     setSetting('ton_deposit_fee', depositFee);
     setSetting('ton_withdraw_fee', withdrawFee);
-    setSetting('ton_min', min);
+    setSetting('ton_deposit_min', depositMin);
+    setSetting('ton_withdraw_min', withdrawMin);
     setSetting('ton_max', max);
     setSetting('gram_price_ton', gramPrice);
     setSetting('gram_fee', gramFee);
+    setSetting('fees_enabled', feesEnabled);
     return json(res, 200, { ok: true, settings: tonSettings() });
   }
   const tonWithdrawalsList = () => db.prepare(`SELECT w.*, u.first_name, u.username FROM ton_withdrawals w
