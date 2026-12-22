@@ -35,7 +35,7 @@ const discounted = (price, discount) => Math.ceil((Number(price) * (100 - (Numbe
 const STAR_USD = 0.013;
 const CUR_NAMES = { STAR: 'Звёзды', RUB: 'Рубли', USD: 'Доллары', TON: 'TON' };
 const CALC_CURRENCIES = ['RUB', 'USD', 'EUR', 'USDT', 'TON', 'BTC', 'ETH', 'SOL'];
-const sourceLabel = (s) => (s === 'binance' ? 'Binance P2P' : s === 'bybit' ? 'Bybit P2P' : 'P2P маркет');
+const sourceLabel = (s) => (s === 'binance' ? 'Binance P2P' : s === 'bybit' ? 'Bybit P2P' : s === 'manual' ? 'P2P маркет' : 'P2P пользователь');
 
 function MarketChart({ points, prevClose, up }) {
   if (!points || points.length < 2) return null;
@@ -115,6 +115,12 @@ export default function App() {
   const [tonWithdrawAmount, setTonWithdrawAmount] = useState('');
   const [tonWithdrawAddr, setTonWithdrawAddr] = useState('');
   const [gramAmount, setGramAmount] = useState('');
+  const [offerAsset, setOfferAsset] = useState('BTC');
+  const [offerSide, setOfferSide] = useState('sell');
+  const [offerPrice, setOfferPrice] = useState('');
+  const [offerMin, setOfferMin] = useState('');
+  const [offerMax, setOfferMax] = useState('');
+  const [offerLink, setOfferLink] = useState('');
   const userFriendlyAddress = useTonAddress();
   const [tonConnectUI] = useTonConnectUI();
 
@@ -355,6 +361,58 @@ export default function App() {
         address_required: 'Укажите TON-адрес',
       };
       setMsg(map[e.message] || e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createOffer() {
+    if (busy) return;
+    const price = Number(offerPrice);
+    if (!Number.isFinite(price) || price <= 0) {
+      setMsg('Укажите цену в USD');
+      return;
+    }
+    setBusy(true);
+    setMsg('');
+    try {
+      const r = await api('/api/p2p/offer', {
+        method: 'POST',
+        body: JSON.stringify({
+          asset: offerAsset,
+          side: offerSide,
+          price,
+          min_amount: offerMin === '' ? null : Number(offerMin),
+          max_amount: offerMax === '' ? null : Number(offerMax),
+          link: offerLink,
+        }),
+      });
+      setState(r.state);
+      setMsg('Предложение выставлено');
+      setOfferPrice('');
+      setOfferMin('');
+      setOfferMax('');
+      setOfferLink('');
+    } catch (e) {
+      const map = {
+        too_many_offers: 'Максимум 5 активных предложений',
+        bad_offer: 'Проверьте цену и лимиты',
+      };
+      setMsg(map[e.message] || e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteOffer(id) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const r = await api('/api/p2p/offer/delete', { method: 'POST', body: JSON.stringify({ id }) });
+      setState(r.state);
+      setMsg('Предложение удалено');
+    } catch (e) {
+      setMsg(e.message);
     } finally {
       setBusy(false);
     }
@@ -763,6 +821,79 @@ export default function App() {
             </div>
             <div className="sub">Не инвестиционная рекомендация. Ссылка ведёт на биржу.</div>
           </div>
+
+          <div className="card">
+            <div className="title">Выставить своё предложение</div>
+            <div className="chips" style={{ marginTop: 8 }}>
+              {['BTC', 'ETH', 'SOL', 'USDT', 'TON'].map((a) => (
+                <button key={a} className={offerAsset === a ? 'chip active' : 'chip'} onClick={() => setOfferAsset(a)}>{a}</button>
+              ))}
+            </div>
+            <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+              <button className={offerSide === 'sell' ? 'chip active' : 'chip'} onClick={() => setOfferSide('sell')}>Продаю</button>
+              <button className={offerSide === 'buy' ? 'chip active' : 'chip'} onClick={() => setOfferSide('buy')}>Покупаю</button>
+            </div>
+            <div style={{ marginTop: 8 }}>
+              <input
+                type="number"
+                inputMode="decimal"
+                value={offerPrice}
+                onChange={(e) => setOfferPrice(e.target.value)}
+                placeholder="Цена, USD"
+                style={{ width: '100%', boxSizing: 'border-box', background: '#0f1115', color: 'var(--text)', border: '1px solid #2a2f3a', borderRadius: 10, padding: '9px 10px', fontSize: 13 }}
+              />
+            </div>
+            <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+              <input
+                type="number"
+                inputMode="decimal"
+                value={offerMin}
+                onChange={(e) => setOfferMin(e.target.value)}
+                placeholder="Мин. сумма, USD"
+                style={{ flex: 1, minWidth: 0, background: '#0f1115', color: 'var(--text)', border: '1px solid #2a2f3a', borderRadius: 10, padding: '9px 10px', fontSize: 13 }}
+              />
+              <input
+                type="number"
+                inputMode="decimal"
+                value={offerMax}
+                onChange={(e) => setOfferMax(e.target.value)}
+                placeholder="Макс. сумма, USD"
+                style={{ flex: 1, minWidth: 0, background: '#0f1115', color: 'var(--text)', border: '1px solid #2a2f3a', borderRadius: 10, padding: '9px 10px', fontSize: 13 }}
+              />
+            </div>
+            <div style={{ marginTop: 8 }}>
+              <input
+                value={offerLink}
+                onChange={(e) => setOfferLink(e.target.value)}
+                placeholder="Ссылка на сделку (необязательно)"
+                style={{ width: '100%', boxSizing: 'border-box', background: '#0f1115', color: 'var(--text)', border: '1px solid #2a2f3a', borderRadius: 10, padding: '9px 10px', fontSize: 13 }}
+              />
+            </div>
+            <div style={{ marginTop: 8 }}>
+              <button disabled={busy} onClick={createOffer}>Выставить в P2P</button>
+            </div>
+            <div className="sub">Твои предложения показываются в маркете первыми.</div>
+          </div>
+
+          {(state.myOffers || []).length > 0 && (
+            <div className="card">
+              <div className="title">Мои предложения</div>
+              {(state.myOffers || []).map((o) => (
+                <div className="row" key={o.id} style={{ marginTop: 8 }}>
+                  <div>
+                    <div className="title">
+                      {o.asset} · {o.side === 'sell' ? 'Продажа' : 'Покупка'} · ${Number(o.price).toLocaleString('ru-RU')}
+                    </div>
+                    <div className="sub">
+                      от ${Number(o.min_amount || 0).toLocaleString('ru-RU')} до ${Number(o.max_amount || 0).toLocaleString('ru-RU')}
+                    </div>
+                  </div>
+                  <button disabled={busy} onClick={() => deleteOffer(o.id)} style={{ background: '#b33' }}>Удалить</button>
+                </div>
+              ))}
+            </div>
+          )}
+
           {(() => {
             const list = (state.flips || []).filter((f) => f.asset === flipAsset && f.side === flipSide);
             if (!list.length) {

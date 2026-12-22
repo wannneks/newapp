@@ -148,6 +148,7 @@ CREATE TABLE IF NOT EXISTS flip_offers (
 );
 CREATE TABLE IF NOT EXISTS manual_offers (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER,
   asset TEXT NOT NULL,
   fiat TEXT NOT NULL DEFAULT 'USD',
   side TEXT NOT NULL,
@@ -178,6 +179,7 @@ CREATE TABLE IF NOT EXISTS ton_deposits (
   user_id INTEGER NOT NULL,
   from_raw TEXT NOT NULL DEFAULT '',
   from_friendly TEXT NOT NULL,
+  wallet TEXT NOT NULL DEFAULT '',
   amount REAL NOT NULL,
   fee_percent REAL NOT NULL,
   credit REAL NOT NULL,
@@ -218,7 +220,7 @@ const numSetting = (key, def) => {
   const n = row ? Number(row.value) : def;
   return Number.isFinite(n) ? n : def;
 };
-const TON_WALLET_DEFAULT = process.env.TON_WALLET || 'UQCYuK0NhXTrYcT5VMJxyu30pWwfRXIB8Ti1pehvX94hS8gc';
+const TON_WALLET_DEFAULT = process.env.TON_WALLET || 'UQDe-ZxdK4AydaTqx970psnFBXkgJRkHMO-NEQCy0FKj7Ho0';
 const tonSettings = () => ({
   wallet: (db.prepare("SELECT value FROM settings WHERE key = 'ton_wallet'").get() || {}).value || TON_WALLET_DEFAULT,
   depositFee: numSetting('ton_deposit_fee', 5),
@@ -228,10 +230,20 @@ const tonSettings = () => ({
   gramPrice: numSetting('gram_price_ton', 1),
   gramFee: numSetting('gram_fee', 5),
 });
+
+const OLD_TON_WALLET = 'UQCYuK0NhXTrYcT5VMJxyu30pWwfRXIB8Ti1pehvX94hS8gc';
+const storedTonWallet = db.prepare("SELECT value FROM settings WHERE key = 'ton_wallet'").get();
+if (!storedTonWallet || storedTonWallet.value === OLD_TON_WALLET) {
+  setSetting('ton_wallet', TON_WALLET_DEFAULT);
+}
 const userColNames = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
 if (!userColNames.includes('balance')) db.exec('ALTER TABLE users ADD COLUMN balance INTEGER NOT NULL DEFAULT 0');
 if (!userColNames.includes('ton')) db.exec('ALTER TABLE users ADD COLUMN ton INTEGER NOT NULL DEFAULT 0');
 if (!userColNames.includes('gram')) db.exec('ALTER TABLE users ADD COLUMN gram REAL NOT NULL DEFAULT 0');
+const depositColNames = db.prepare('PRAGMA table_info(ton_deposits)').all().map((c) => c.name);
+if (!depositColNames.includes('wallet')) db.exec("ALTER TABLE ton_deposits ADD COLUMN wallet TEXT NOT NULL DEFAULT ''");
+const offerColNames = db.prepare('PRAGMA table_info(manual_offers)').all().map((c) => c.name);
+if (!offerColNames.includes('user_id')) db.exec('ALTER TABLE manual_offers ADD COLUMN user_id INTEGER');
 const orderColNames = db.prepare('PRAGMA table_info(trade_orders)').all().map((c) => c.name);
 if (!orderColNames.includes('proof')) db.exec("ALTER TABLE trade_orders ADD COLUMN proof TEXT NOT NULL DEFAULT ''");
 
@@ -379,12 +391,23 @@ function stateFor(user, day) {
       assets: REDEEM_ASSETS,
     },
     courses: db.prepare('SELECT id, title, body, day FROM courses WHERE active = 1 ORDER BY id DESC').all(),
-    flips: [
-      ...db.prepare(`SELECT source, asset, fiat, side, price, min_amount, max_amount, available, advertiser, link, updated_at
-        FROM flip_offers`).all(),
-      ...db.prepare(`SELECT asset, fiat, side, price, min_amount, max_amount, advertiser, link, created_at AS updated_at
-        FROM manual_offers WHERE active = 1`).all().map((o) => ({ ...o, source: 'manual', available: null })),
-    ].sort((a, b) => a.asset.localeCompare(b.asset) || a.side.localeCompare(b.side) || a.price - b.price),
+    flips: (() => {
+      const auto = db.prepare(`SELECT source, asset, fiat, side, price, min_amount, max_amount, available, advertiser, link, updated_at
+        FROM flip_offers`).all().map((o) => ({ ...o, priority: 3 }));
+      const manual = db.prepare(`SELECT id, user_id, asset, fiat, side, price, min_amount, max_amount, advertiser, link, created_at AS updated_at
+        FROM manual_offers WHERE active = 1`).all().map((o) => ({
+        ...o,
+        source: o.user_id ? 'user' : 'manual',
+        available: null,
+        priority: o.user_id === user.id ? 0 : (o.user_id ? 1 : 2),
+      }));
+      return [...manual, ...auto].sort((a, b) => a.asset.localeCompare(b.asset)
+        || a.side.localeCompare(b.side)
+        || a.priority - b.priority
+        || a.price - b.price);
+    })(),
+    myOffers: db.prepare(`SELECT id, asset, fiat, side, price, min_amount, max_amount, advertiser, link, created_at
+      FROM manual_offers WHERE user_id = ? ORDER BY id DESC`).all(user.id),
     orders: db.prepare(`SELECT id, source, asset, side, price, advertiser, link, status, proof, created_at, completed_at
       FROM trade_orders WHERE user_id = ? ORDER BY id DESC LIMIT 100`).all(user.id),
     ton: tonSettings(),
@@ -607,7 +630,7 @@ async function createOrderHandler(req, res) {
   const asset = String(b.asset || '').slice(0, 20);
   const side = b.side === 'sell' ? 'sell' : 'buy';
   const price = Number(b.price);
-  if (!['binance', 'bybit', 'manual'].includes(source) || !asset || !Number.isFinite(price) || price <= 0) {
+  if (!['binance', 'bybit', 'manual', 'user'].includes(source) || !asset || !Number.isFinite(price) || price <= 0) {
     return json(res, 400, { error: 'bad_offer' });
   }
   const advertiser = String(b.advertiser || '').slice(0, 80);
@@ -659,16 +682,30 @@ async function verifyTonDeposits(userId) {
       ? db.prepare("SELECT * FROM ton_deposits WHERE status='pending' AND user_id=?").all(userId)
       : db.prepare("SELECT * FROM ton_deposits WHERE status='pending'").all();
     if (!pending.length) return;
-    const wallet = tonSettings().wallet;
-    const r = await fetch(`https://tonapi.io/v2/blockchain/accounts/${encodeURIComponent(wallet)}/transactions?limit=50`, {
-      headers: { accept: 'application/json' },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!r.ok) { console.warn('[ton] tonapi status', r.status); return; }
-    const j = await r.json();
-    const txs = (j && j.transactions) || [];
+    const txCache = new Map();
     const rawCache = new Map();
     for (const dep of pending) {
+      const targetWallet = dep.wallet || tonSettings().wallet;
+      let txs = txCache.get(targetWallet);
+      if (!txs) {
+        try {
+          const r = await fetch(`https://tonapi.io/v2/blockchain/accounts/${encodeURIComponent(targetWallet)}/transactions?limit=50`, {
+            headers: { accept: 'application/json' },
+            signal: AbortSignal.timeout(8000),
+          });
+          if (!r.ok) {
+            console.warn('[ton] tonapi status', r.status);
+            txCache.set(targetWallet, []);
+            continue;
+          }
+          const j = await r.json();
+          txs = (j && j.transactions) || [];
+        } catch (e) {
+          console.warn('[ton] tx fetch failed:', e.message);
+          txs = [];
+        }
+        txCache.set(targetWallet, txs);
+      }
       let fromRaw = rawCache.get(dep.from_friendly);
       if (fromRaw === undefined) {
         fromRaw = await tonAccountRaw(dep.from_friendly);
@@ -717,8 +754,8 @@ async function tonDepositHandler(req, res) {
   const fee = Math.round(amount * cfg.depositFee * 100) / 10000;
   const credit = Math.round((amount - fee) * 1e6) / 1e6;
   const raw = await tonAccountRaw(wallet);
-  const info = db.prepare(`INSERT INTO ton_deposits(user_id, from_raw, from_friendly, amount, fee_percent, credit, status, created_at)
-    VALUES (?,?,?,?,?,?,'pending',?)`).run(req.user.id, raw || '', wallet, amount, cfg.depositFee, credit, Date.now());
+  const info = db.prepare(`INSERT INTO ton_deposits(user_id, from_raw, from_friendly, wallet, amount, fee_percent, credit, status, created_at)
+    VALUES (?,?,?,?,?,?,?,'pending',?)`).run(req.user.id, raw || '', wallet, cfg.wallet, amount, cfg.depositFee, credit, Date.now());
   setTimeout(() => { verifyTonDeposits().catch(() => {}); }, 6000);
   json(res, 200, { ok: true, id: Number(info.lastInsertRowid), amount, fee, credit });
 }
@@ -748,6 +785,33 @@ async function tonWithdrawHandler(req, res) {
     return json(res, 500, { error: 'server_error' });
   }
   json(res, 200, { ok: true, state: stateFor(getUser(user.id), dayOf()) });
+}
+
+async function createUserOfferHandler(req, res) {
+  const b = await readBody(req);
+  const asset = String(b.asset || '').trim().toUpperCase().slice(0, 12);
+  const side = b.side === 'sell' ? 'sell' : 'buy';
+  const price = Number(b.price);
+  const minAmount = b.min_amount != null && b.min_amount !== '' ? Number(b.min_amount) : null;
+  const maxAmount = b.max_amount != null && b.max_amount !== '' ? Number(b.max_amount) : null;
+  if (!asset || !Number.isFinite(price) || price <= 0) return json(res, 400, { error: 'bad_offer' });
+  if (minAmount != null && (!Number.isFinite(minAmount) || minAmount < 0)) return json(res, 400, { error: 'bad_offer' });
+  if (maxAmount != null && (!Number.isFinite(maxAmount) || maxAmount < 0)) return json(res, 400, { error: 'bad_offer' });
+  if (minAmount != null && maxAmount != null && minAmount > maxAmount) return json(res, 400, { error: 'bad_offer' });
+  const count = db.prepare('SELECT COUNT(*) AS n FROM manual_offers WHERE user_id=? AND active=1').get(req.user.id).n;
+  if (count >= 5) return json(res, 409, { error: 'too_many_offers' });
+  const advertiser = String(req.user.username || req.user.first_name || 'Пользователь').slice(0, 80);
+  const link = String(b.link || '').slice(0, 500);
+  db.prepare(`INSERT INTO manual_offers(user_id, asset, fiat, side, price, min_amount, max_amount, advertiser, link, active, created_at)
+    VALUES (?,?,?,?,?,?,?,?,?,1,?)`).run(req.user.id, asset, 'USD', side, price, minAmount, maxAmount, advertiser, link, Date.now());
+  json(res, 200, { ok: true, state: stateFor(getUser(req.user.id), dayOf()) });
+}
+
+async function deleteUserOfferHandler(req, res) {
+  const b = await readBody(req);
+  const info = db.prepare('DELETE FROM manual_offers WHERE id=? AND user_id=?').run(Number(b.id), req.user.id);
+  if (!info.changes) return json(res, 404, { error: 'offer_not_found' });
+  json(res, 200, { ok: true, state: stateFor(getUser(req.user.id), dayOf()) });
 }
 
 async function buyGramHandler(req, res) {
@@ -1656,7 +1720,8 @@ async function adminApi(req, res, url) {
     return json(res, 200, { ok: true, orders: orderList() });
   }
 
-  const offerList = () => db.prepare('SELECT * FROM manual_offers ORDER BY id DESC').all();
+  const offerList = () => db.prepare(`SELECT o.*, u.first_name, u.username FROM manual_offers o
+    LEFT JOIN users u ON u.id = o.user_id ORDER BY o.id DESC`).all();
   if (url.pathname === '/api/admin/offers' && req.method === 'GET') {
     return json(res, 200, { offers: offerList() });
   }
@@ -1763,6 +1828,8 @@ const AUTHED = {
   'POST /api/ton/deposit': tonDepositHandler,
   'POST /api/ton/withdraw': tonWithdrawHandler,
   'POST /api/gram/buy': buyGramHandler,
+  'POST /api/p2p/offer': createUserOfferHandler,
+  'POST /api/p2p/offer/delete': deleteUserOfferHandler,
   'POST /api/buy-with-balance': buyBalanceHandler,
   'POST /api/redeem': redeemHandler,
 };

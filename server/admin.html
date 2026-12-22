@@ -285,6 +285,7 @@ async function showOffers() {
       <b>${esc(o.asset)} · ${o.side === 'sell' ? 'продажа' : 'покупка'}</b>
       <span style="color:#99a">· $${Number(o.price).toLocaleString('ru-RU')} · id ${o.id}</span>
       <div style="font-size:13px;color:#99a">${esc(o.advertiser)} · лимит $${o.min_amount == null ? '—' : o.min_amount} – $${o.max_amount == null ? '—' : o.max_amount}</div>
+      <div style="font-size:12px;color:#99a">${o.user_id ? 'пользователь: ' + esc(o.username || o.first_name || '') + ' (' + o.user_id + ')' : 'ваше (админ)'}</div>
       <div style="font-size:12px;color:#99a;word-break:break-all">${esc(o.link)}</div>
       <div style="margin-top:6px">
         <button onclick="editOffer(${o.id})">Изменить</button>
