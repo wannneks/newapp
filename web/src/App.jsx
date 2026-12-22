@@ -310,6 +310,10 @@ export default function App() {
       setMsg('Сначала подключите TON-кошелёк');
       return;
     }
+    if (userFriendlyAddress.toLowerCase() === String(state.ton.wallet).toLowerCase()) {
+      setMsg('Это кошелёк получателя (для приёма TON). Подключите другой кошелёк, с которого будете пополнять.');
+      return;
+    }
     if (!Number.isFinite(amount) || amount < state.ton.depositMin || amount > state.ton.max) {
       setMsg(`Сумма от ${state.ton.depositMin} до ${state.ton.max} TON`);
       return;
@@ -326,7 +330,14 @@ export default function App() {
       setTonAmount('');
       setTimeout(refresh, 6000);
     } catch (e) {
-      setMsg(e && e.message ? e.message : 'Не удалось отправить TON');
+      const raw = e && e.message ? String(e.message) : '';
+      if (/insufficient balance/i.test(raw)) {
+        setMsg('Недостаточно TON на кошельке. Нужно чуть больше суммы — на комиссию сети.');
+      } else if (/reject|cancel/i.test(raw)) {
+        setMsg('Отправка отменена');
+      } else {
+        setMsg(raw || 'Не удалось отправить TON');
+      }
     } finally {
       setBusy(false);
     }

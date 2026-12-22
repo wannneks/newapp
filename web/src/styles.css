@@ -12,6 +12,9 @@ html, body { background: var(--bg); }
 
 * { box-sizing: border-box; }
 
+/* iOS/Telegram WebView: inputs with font-size <16px trigger page zoom on focus */
+input, select, textarea { font-size: 16px !important; }
+
 body {
   margin: 0;
   background: var(--bg);
