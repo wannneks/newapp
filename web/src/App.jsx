@@ -33,6 +33,8 @@ const fmtPrice = (v, cur) => {
 const discounted = (price, discount) => Math.ceil((Number(price) * (100 - (Number(discount) || 0))) / 100);
 const STAR_USD = 0.013;
 const CUR_NAMES = { STAR: 'Звёзды', RUB: 'Рубли', USD: 'Доллары', TON: 'TON' };
+const CALC_CURRENCIES = ['RUB', 'USD', 'EUR', 'USDT', 'TON', 'BTC', 'ETH', 'SOL'];
+const sourceLabel = (s) => (s === 'binance' ? 'Binance P2P' : s === 'bybit' ? 'Bybit P2P' : 'P2P маркет');
 
 function MarketChart({ points, prevClose, up }) {
   if (!points || points.length < 2) return null;
@@ -105,6 +107,9 @@ export default function App() {
   const [flipAsset, setFlipAsset] = useState('BTC');
   const [flipSide, setFlipSide] = useState('buy');
   const [proofDrafts, setProofDrafts] = useState({});
+  const [calcAmount, setCalcAmount] = useState('1');
+  const [calcFrom, setCalcFrom] = useState('TON');
+  const [calcTo, setCalcTo] = useState('USD');
 
   const startApp = useMemo(() => {
     const p = new URLSearchParams(location.search);
@@ -348,6 +353,19 @@ export default function App() {
   const altCur = walletCur === 'STAR' ? 'RUB' : 'STAR';
   const avatarUrl = tg.initDataUnsafe?.user?.photo_url || '';
 
+  const rubPer = { RUB: 1 };
+  const usdVal = Number(rates?.pairs?.find((p) => p.code === 'USD')?.value);
+  const eurVal = Number(rates?.pairs?.find((p) => p.code === 'EUR')?.value);
+  if (usdVal) { rubPer.USD = usdVal; rubPer.USDT = usdVal; }
+  if (eurVal) rubPer.EUR = eurVal;
+  for (const c of rates?.crypto || []) {
+    if (Number(c.rub)) rubPer[c.code] = Number(c.rub);
+  }
+  const calcAmountNum = Number(calcAmount);
+  const calcResult = Number.isFinite(calcAmountNum) && rubPer[calcFrom] && rubPer[calcTo]
+    ? (calcAmountNum * rubPer[calcFrom]) / rubPer[calcTo]
+    : null;
+
   return (
     <div className="wrap">
       <div className="hero">
@@ -565,6 +583,42 @@ export default function App() {
       {tab === 'rates' && (
         <div className="list">
           <div className="card">
+            <div className="title">Крипто-калькулятор</div>
+            <div className="sub">Перевод между рублями, долларами, евро, USDT, TON, BTC, ETH и SOL по текущим курсам.</div>
+            <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+              <input
+                type="number"
+                inputMode="decimal"
+                value={calcAmount}
+                onChange={(e) => setCalcAmount(e.target.value)}
+                placeholder="Сумма"
+                style={{ flex: 1, minWidth: 0, background: '#0f1115', color: 'var(--text)', border: '1px solid #2a2f3a', borderRadius: 10, padding: '9px 10px', fontSize: 14 }}
+              />
+              <select
+                value={calcFrom}
+                onChange={(e) => setCalcFrom(e.target.value)}
+                style={{ background: '#0f1115', color: 'var(--text)', border: '1px solid #2a2f3a', borderRadius: 10, padding: '9px 6px', fontSize: 13 }}
+              >
+                {CALC_CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 }}>
+              <span className="sub">в</span>
+              <select
+                value={calcTo}
+                onChange={(e) => setCalcTo(e.target.value)}
+                style={{ flex: 1, background: '#0f1115', color: 'var(--text)', border: '1px solid #2a2f3a', borderRadius: 10, padding: '9px 6px', fontSize: 13 }}
+              >
+                {CALC_CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </div>
+            <div className="title" style={{ marginTop: 10 }}>
+              {calcResult != null
+                ? `= ${Number(calcResult).toLocaleString('ru-RU', { maximumFractionDigits: 6 })} ${calcTo}`
+                : 'Курсы ещё загружаются…'}
+            </div>
+          </div>
+          <div className="card">
             <div className="title">Курсы валют к рублю</div>
             <div className="sub">
               {rates ? `Источник: ${rates.source === 'cbr' ? 'ЦБ РФ' : 'open.er-api.com'} · ${rates.date || 'сегодня'}` : 'Загрузка…'}
@@ -604,7 +658,7 @@ export default function App() {
       {tab === 'flips' && (
         <div className="list">
           <div className="chips">
-            {['BTC', 'ETH', 'SOL', 'USDT'].map((a) => (
+            {['BTC', 'ETH', 'SOL', 'USDT', 'TON'].map((a) => (
               <button key={a} className={flipAsset === a ? 'chip active' : 'chip'} onClick={() => setFlipAsset(a)}>{a}</button>
             ))}
           </div>
@@ -627,7 +681,7 @@ export default function App() {
               <div className="card" key={`${f.source}-${f.asset}-${f.side}-${idx}`}>
                 <div className="row">
                   <div>
-                    <div className="title">{f.asset} · {f.source === 'binance' ? 'Binance P2P' : 'Bybit P2P'}</div>
+                    <div className="title">{f.asset} · {sourceLabel(f.source)}</div>
                     <div className="sub">{f.side === 'buy' ? 'Продавец' : 'Покупатель'}: {f.advertiser || '—'}</div>
                     <div className="sub">
                       лимит ${Number(f.min_amount || 0).toLocaleString('ru-RU')} – ${Number(f.max_amount || 0).toLocaleString('ru-RU')}
@@ -638,11 +692,9 @@ export default function App() {
                     <div className="sub">≈ {Math.round(f.price * usdRub).toLocaleString('ru-RU')} ₽</div>
                   </div>
                 </div>
-                {f.link && (
-                  <div style={{ marginTop: 10 }}>
-                    <button onClick={() => startDeal(f)}>К сделке ↗</button>
-                  </div>
-                )}
+                <div style={{ marginTop: 10 }}>
+                  <button onClick={() => startDeal(f)}>{f.link ? 'К сделке ↗' : 'Создать ордер'}</button>
+                </div>
               </div>
             ));
           })()}
@@ -673,7 +725,7 @@ export default function App() {
                 <div className="row">
                   <div>
                     <div className="title">{o.asset} · {o.side === 'buy' ? 'Покупка' : 'Продажа'}</div>
-                    <div className="sub">{o.source === 'binance' ? 'Binance P2P' : 'Bybit P2P'} · {o.advertiser || '—'}</div>
+                    <div className="sub">{sourceLabel(o.source)} · {o.advertiser || '—'}</div>
                     <div className="sub">{new Date(o.created_at).toLocaleString('ru-RU')}</div>
                   </div>
                   <div style={{ textAlign: 'right' }}>

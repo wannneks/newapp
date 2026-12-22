@@ -145,6 +145,19 @@ CREATE TABLE IF NOT EXISTS flip_offers (
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (source, external_id)
 );
+CREATE TABLE IF NOT EXISTS manual_offers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  asset TEXT NOT NULL,
+  fiat TEXT NOT NULL DEFAULT 'USD',
+  side TEXT NOT NULL,
+  price REAL NOT NULL,
+  min_amount REAL,
+  max_amount REAL,
+  advertiser TEXT NOT NULL DEFAULT '',
+  link TEXT NOT NULL DEFAULT '',
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS trade_orders (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL,
@@ -324,8 +337,12 @@ function stateFor(user, day) {
       assets: REDEEM_ASSETS,
     },
     courses: db.prepare('SELECT id, title, body, day FROM courses WHERE active = 1 ORDER BY id DESC').all(),
-    flips: db.prepare(`SELECT source, asset, fiat, side, price, min_amount, max_amount, available, advertiser, link, updated_at
-      FROM flip_offers ORDER BY asset ASC, side ASC, price ASC`).all(),
+    flips: [
+      ...db.prepare(`SELECT source, asset, fiat, side, price, min_amount, max_amount, available, advertiser, link, updated_at
+        FROM flip_offers`).all(),
+      ...db.prepare(`SELECT asset, fiat, side, price, min_amount, max_amount, advertiser, link, created_at AS updated_at
+        FROM manual_offers WHERE active = 1`).all().map((o) => ({ ...o, source: 'manual', available: null })),
+    ].sort((a, b) => a.asset.localeCompare(b.asset) || a.side.localeCompare(b.side) || a.price - b.price),
     orders: db.prepare(`SELECT id, source, asset, side, price, advertiser, link, status, proof, created_at, completed_at
       FROM trade_orders WHERE user_id = ? ORDER BY id DESC LIMIT 100`).all(user.id),
     about: aboutText(),
@@ -544,7 +561,7 @@ async function createOrderHandler(req, res) {
   const asset = String(b.asset || '').slice(0, 20);
   const side = b.side === 'sell' ? 'sell' : 'buy';
   const price = Number(b.price);
-  if (!['binance', 'bybit'].includes(source) || !asset || !Number.isFinite(price) || price <= 0) {
+  if (!['binance', 'bybit', 'manual'].includes(source) || !asset || !Number.isFinite(price) || price <= 0) {
     return json(res, 400, { error: 'bad_offer' });
   }
   const advertiser = String(b.advertiser || '').slice(0, 80);
@@ -1448,6 +1465,42 @@ async function adminApi(req, res, url) {
     const b = await readBody(req);
     db.prepare('DELETE FROM trade_orders WHERE id=?').run(Number(b.id));
     return json(res, 200, { ok: true, orders: orderList() });
+  }
+
+  const offerList = () => db.prepare('SELECT * FROM manual_offers ORDER BY id DESC').all();
+  if (url.pathname === '/api/admin/offers' && req.method === 'GET') {
+    return json(res, 200, { offers: offerList() });
+  }
+  if (url.pathname === '/api/admin/offers/save' && req.method === 'POST') {
+    const b = await readBody(req);
+    const asset = String(b.asset || '').trim().toUpperCase().slice(0, 12);
+    const side = b.side === 'sell' ? 'sell' : 'buy';
+    const price = Number(b.price);
+    if (!asset || !Number.isFinite(price) || price <= 0) return json(res, 400, { error: 'bad_offer' });
+    const vals = [
+      asset,
+      'USD',
+      side,
+      price,
+      b.min_amount != null && b.min_amount !== '' ? Number(b.min_amount) : null,
+      b.max_amount != null && b.max_amount !== '' ? Number(b.max_amount) : null,
+      String(b.advertiser || '').slice(0, 80),
+      String(b.link || '').slice(0, 500),
+      b.active === 0 || b.active === false ? 0 : 1,
+    ];
+    if (b.id) {
+      db.prepare(`UPDATE manual_offers SET asset=?, fiat=?, side=?, price=?, min_amount=?, max_amount=?, advertiser=?, link=?, active=? WHERE id=?`)
+        .run(...vals, Number(b.id));
+    } else {
+      db.prepare(`INSERT INTO manual_offers(asset, fiat, side, price, min_amount, max_amount, advertiser, link, active, created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?)`).run(...vals, Date.now());
+    }
+    return json(res, 200, { ok: true, offers: offerList() });
+  }
+  if (url.pathname === '/api/admin/offers/delete' && req.method === 'POST') {
+    const b = await readBody(req);
+    db.prepare('DELETE FROM manual_offers WHERE id=?').run(Number(b.id));
+    return json(res, 200, { ok: true, offers: offerList() });
   }
 
   return json(res, 404, { error: 'not_found' });

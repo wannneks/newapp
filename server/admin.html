@@ -6,7 +6,7 @@
 <title>Админка — Искры</title>
 <style>
   body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;max-width:640px;margin:0 auto;padding:16px;background:#111;color:#eee}
-  input,textarea{width:100%;box-sizing:border-box;margin:4px 0 10px;padding:8px;background:#222;color:#eee;border:1px solid #444;border-radius:8px;font:inherit}
+  input,select,textarea{width:100%;box-sizing:border-box;margin:4px 0 10px;padding:8px;background:#222;color:#eee;border:1px solid #444;border-radius:8px;font:inherit}
   button{padding:8px 12px;border:0;border-radius:8px;background:#2ea6ff;color:#fff;font-weight:600;cursor:pointer;margin-right:6px;font:inherit}
   .card{background:#1a1d24;border-radius:12px;padding:10px;margin:8px 0}
   label{font-size:13px;color:#99a}
@@ -49,6 +49,25 @@
   </form>
   <div id="sublist"></div>
 
+  <h2>P2P предложения (свои)</h2>
+  <form id="offerform" onsubmit="saveOffer(event)">
+    <input type="hidden" name="id">
+    <label>Актив</label><input name="asset" placeholder="BTC / TON / USDT" required>
+    <label>Направление</label>
+    <select name="side">
+      <option value="sell">Продаю (пользователь покупает)</option>
+      <option value="buy">Покупаю (пользователь продаёт)</option>
+    </select>
+    <label>Цена, USD</label><input name="price" type="number" step="any" min="0" required>
+    <label>Мин. сумма, USD</label><input name="min_amount" type="number" step="any" min="0">
+    <label>Макс. сумма, USD</label><input name="max_amount" type="number" step="any" min="0">
+    <label>Продавец (подпись)</label><input name="advertiser" placeholder="Название / ваш ник">
+    <label>Ссылка (куда вести по кнопке «К сделке»)</label><input name="link" placeholder="https://...">
+    <button type="submit">Сохранить предложение</button>
+    <button type="button" onclick="resetOffer()" style="background:#555">Очистить</button>
+  </form>
+  <div id="offerlist"></div>
+
   <h2>Текст «О боте» (внизу на Главной)</h2>
   <textarea id="abouttext" rows="6"></textarea>
   <button onclick="saveAbout()">Сохранить текст</button>
@@ -70,6 +89,7 @@ let items = [];
 let subs = [];
 let courses = [];
 let orders = [];
+let offers = [];
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 async function call(path, body) {
   const key = localStorage.getItem('adminKey') || '';
@@ -111,6 +131,7 @@ async function show() {
     await showAbout();
     await showWallet();
     await showOrders();
+    await showOffers();
   } catch (e) {
     if (e.message === 'Неверный пароль админки') {
       localStorage.removeItem('adminKey');
@@ -183,6 +204,60 @@ async function saveAbout() {
     alert('Ошибка: ' + e.message);
   }
 }
+async function showOffers() {
+  const d = await call('/api/admin/offers');
+  offers = d.offers || [];
+  document.getElementById('offerlist').innerHTML = offers.map((o) => `
+    <div class="card">
+      <b>${esc(o.asset)} · ${o.side === 'sell' ? 'продажа' : 'покупка'}</b>
+      <span style="color:#99a">· $${Number(o.price).toLocaleString('ru-RU')} · id ${o.id}</span>
+      <div style="font-size:13px;color:#99a">${esc(o.advertiser)} · лимит $${o.min_amount == null ? '—' : o.min_amount} – $${o.max_amount == null ? '—' : o.max_amount}</div>
+      <div style="font-size:12px;color:#99a;word-break:break-all">${esc(o.link)}</div>
+      <div style="margin-top:6px">
+        <button onclick="editOffer(${o.id})">Изменить</button>
+        <button onclick="delOffer(${o.id})" style="background:#b33">Удалить</button>
+      </div>
+    </div>`).join('') || '<p>Пока пусто.</p>';
+}
+function editOffer(id) {
+  const o = offers.find((x) => x.id === id);
+  if (!o) return;
+  const f = document.getElementById('offerform');
+  ['id', 'asset', 'side', 'price', 'min_amount', 'max_amount', 'advertiser', 'link'].forEach((k) => { f.elements[k].value = o[k] == null ? '' : o[k]; });
+  f.scrollIntoView();
+}
+function resetOffer() {
+  const f = document.getElementById('offerform');
+  f.reset();
+  f.elements.id.value = '';
+}
+async function saveOffer(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  try {
+    await call('/api/admin/offers/save', {
+      id: f.get('id') || undefined,
+      asset: f.get('asset'),
+      side: f.get('side'),
+      price: Number(f.get('price')),
+      min_amount: f.get('min_amount'),
+      max_amount: f.get('max_amount'),
+      advertiser: f.get('advertiser'),
+      link: f.get('link'),
+    });
+    resetOffer();
+    await showOffers();
+    alert('Предложение сохранено ✅');
+  } catch (err) {
+    alert('Ошибка: ' + err.message);
+  }
+}
+async function delOffer(id) {
+  if (!confirm('Удалить предложение?')) return;
+  try { await call('/api/admin/offers/delete', { id }); await showOffers(); }
+  catch (err) { alert('Ошибка: ' + err.message); }
+}
+
 async function showOrders() {
   const d = await call('/api/admin/orders');
   orders = d.orders || [];
