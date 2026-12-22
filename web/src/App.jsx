@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { TonConnectButton, useTonAddress, useTonConnectUI } from '@tonconnect/ui-react';
 import { tg } from './tg.js';
 import { api } from './api.js';
 
@@ -110,6 +111,12 @@ export default function App() {
   const [calcAmount, setCalcAmount] = useState('1');
   const [calcFrom, setCalcFrom] = useState('TON');
   const [calcTo, setCalcTo] = useState('USD');
+  const [tonAmount, setTonAmount] = useState('');
+  const [tonWithdrawAmount, setTonWithdrawAmount] = useState('');
+  const [tonWithdrawAddr, setTonWithdrawAddr] = useState('');
+  const [gramAmount, setGramAmount] = useState('');
+  const userFriendlyAddress = useTonAddress();
+  const [tonConnectUI] = useTonConnectUI();
 
   const startApp = useMemo(() => {
     const p = new URLSearchParams(location.search);
@@ -285,6 +292,90 @@ export default function App() {
       setMsg('Отправлено на проверку');
     } catch (e) {
       setMsg(e.message === 'proof_required' ? 'Укажи ID ордера или ссылку на сделку' : e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function depositTon() {
+    if (busy) return;
+    const amount = Number(tonAmount);
+    if (!userFriendlyAddress) {
+      setMsg('Сначала подключите TON-кошелёк');
+      return;
+    }
+    if (!Number.isFinite(amount) || amount < state.ton.min || amount > state.ton.max) {
+      setMsg(`Сумма от ${state.ton.min} до ${state.ton.max} TON`);
+      return;
+    }
+    setBusy(true);
+    setMsg('');
+    try {
+      await tonConnectUI.sendTransaction({
+        validUntil: Math.floor(Date.now() / 1000) + 300,
+        messages: [{ address: state.ton.wallet, amount: String(Math.round(amount * 1e9)) }],
+      });
+      await api('/api/ton/deposit', { method: 'POST', body: JSON.stringify({ amount, wallet: userFriendlyAddress }) });
+      setMsg('Транзакция отправлена, ждём подтверждения сети…');
+      setTonAmount('');
+      setTimeout(refresh, 6000);
+    } catch (e) {
+      setMsg(e && e.message ? e.message : 'Не удалось отправить TON');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function withdrawTon() {
+    if (busy) return;
+    const amount = Number(tonWithdrawAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setMsg('Укажите сумму TON');
+      return;
+    }
+    if (!tonWithdrawAddr.trim()) {
+      setMsg('Укажите TON-адрес');
+      return;
+    }
+    setBusy(true);
+    setMsg('');
+    try {
+      const r = await api('/api/ton/withdraw', {
+        method: 'POST',
+        body: JSON.stringify({ amount, address: tonWithdrawAddr.trim() }),
+      });
+      setState(r.state);
+      setMsg('Заявка на вывод создана');
+      setTonWithdrawAmount('');
+      setTonWithdrawAddr('');
+    } catch (e) {
+      const map = {
+        not_enough_ton: 'Недостаточно TON на балансе',
+        amount_range: `Сумма от ${state.ton.min} до ${state.ton.max} TON`,
+        address_required: 'Укажите TON-адрес',
+      };
+      setMsg(map[e.message] || e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function buyGram() {
+    const amount = Number(gramAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setMsg('Укажите количество GRAM');
+      return;
+    }
+    if (busy) return;
+    setBusy(true);
+    setMsg('');
+    try {
+      const r = await api('/api/gram/buy', { method: 'POST', body: JSON.stringify({ amount }) });
+      setState(r.state);
+      setMsg(`Куплено ${amount} GRAM`);
+      setGramAmount('');
+    } catch (e) {
+      setMsg(e.message === 'not_enough_ton' ? 'Недостаточно TON на балансе' : e.message);
     } finally {
       setBusy(false);
     }
@@ -774,6 +865,7 @@ export default function App() {
             <div className="sub">Баланс: <span style={{ color: 'var(--text)', fontWeight: 600 }}>{inCur(u.balance || 0, walletCur)}</span></div>
             <div className="sub">В других валютах: {inCur(u.balance || 0, altCur)}</div>
             <div className="sub">TON: <span style={{ color: 'var(--text)', fontWeight: 600 }}>{(u.ton || 0).toLocaleString('ru-RU')} TON</span></div>
+            <div className="sub">GRAM: <span style={{ color: 'var(--text)', fontWeight: 600 }}>{(u.gram || 0).toLocaleString('ru-RU')} GRAM</span></div>
             <div className="sub">Курс условный: 1 ⭐ ≈ $0.013. Баланс внутренний.</div>
             <div className="sub">Скидка при оплате с баланса: {state.wallet.discount}%</div>
             <div className="currency-switch" onClick={() => setCurrencyModal(true)}>
@@ -813,6 +905,94 @@ export default function App() {
             </div>
             <div className="sub">Любое целое число от {state.wallet.topupMin} до {state.wallet.topupMax} ⭐.</div>
           </div>
+          <div className="card">
+            <div className="title">TON-кошелёк</div>
+            <div className="sub">Подключите TON-кошелёк (Tonkeeper / MyTonWallet) через TON Connect, чтобы пополнять TON-баланс.</div>
+            <div style={{ marginTop: 8 }}><TonConnectButton /></div>
+            {userFriendlyAddress
+              ? <div className="sub" style={{ wordBreak: 'break-all' }}>Подключён: {userFriendlyAddress}</div>
+              : <div className="sub">Кошелёк не подключён</div>}
+            <div className="sub" style={{ marginTop: 8 }}>
+              Пополнение: от {state.ton.min} до {state.ton.max} TON · комиссия {state.ton.depositFee}%. Баланс TON: {(u.ton || 0).toLocaleString('ru-RU')} TON.
+            </div>
+            <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+              <input
+                type="number"
+                inputMode="decimal"
+                value={tonAmount}
+                onChange={(e) => setTonAmount(e.target.value)}
+                placeholder={`Сумма TON (от ${state.ton.min})`}
+                style={{ flex: 1, minWidth: 0, background: '#0f1115', color: 'var(--text)', border: '1px solid #2a2f3a', borderRadius: 10, padding: '9px 10px', fontSize: 13 }}
+              />
+              <button disabled={busy || !userFriendlyAddress} onClick={depositTon}>Пополнить</button>
+            </div>
+            <div className="sub" style={{ marginTop: 6, wordBreak: 'break-all' }}>Отправка на кошелёк: {state.ton.wallet}</div>
+          </div>
+
+          <div className="card">
+            <div className="title">Вывод TON</div>
+            <div className="sub">
+              Комиссия {state.ton.withdrawFee}% · мин {state.ton.min} · макс {state.ton.max} TON. Выплата выполняется вручную.
+            </div>
+            <div style={{ marginTop: 8 }}>
+              <input
+                type="number"
+                inputMode="decimal"
+                value={tonWithdrawAmount}
+                onChange={(e) => setTonWithdrawAmount(e.target.value)}
+                placeholder="Сумма к выводу, TON"
+                style={{ width: '100%', boxSizing: 'border-box', background: '#0f1115', color: 'var(--text)', border: '1px solid #2a2f3a', borderRadius: 10, padding: '9px 10px', fontSize: 13 }}
+              />
+            </div>
+            <div style={{ marginTop: 8 }}>
+              <input
+                value={tonWithdrawAddr}
+                onChange={(e) => setTonWithdrawAddr(e.target.value)}
+                placeholder="Ваш TON-адрес (UQ...)"
+                style={{ width: '100%', boxSizing: 'border-box', background: '#0f1115', color: 'var(--text)', border: '1px solid #2a2f3a', borderRadius: 10, padding: '9px 10px', fontSize: 13 }}
+              />
+            </div>
+            <div style={{ marginTop: 8 }}>
+              <button disabled={busy} onClick={withdrawTon}>Оставить заявку на вывод</button>
+            </div>
+            {(state.tonWithdrawals || []).length > 0 && (
+              <div style={{ marginTop: 10 }}>
+                {(state.tonWithdrawals || []).map((w) => (
+                  <div className="sub" key={w.id}>
+                    #{w.id} · {Number(w.amount).toLocaleString('ru-RU')} TON · {w.status === 'pending' ? 'на обработке' : w.status === 'sent' ? 'отправлено' : 'отклонено'} · {w.address.slice(0, 6)}…{w.address.slice(-4)}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="card">
+            <div className="title">Купить GRAM</div>
+            <div className="sub">
+              Курс: 1 GRAM = {state.ton.gramPrice} TON · комиссия {state.ton.gramFee}%. Оплата с TON-баланса.
+            </div>
+            <div className="sub">
+              У тебя: {(u.ton || 0).toLocaleString('ru-RU')} TON · {(u.gram || 0).toLocaleString('ru-RU')} GRAM
+            </div>
+            <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+              <input
+                type="number"
+                inputMode="decimal"
+                value={gramAmount}
+                onChange={(e) => setGramAmount(e.target.value)}
+                placeholder="Сколько GRAM купить"
+                style={{ flex: 1, minWidth: 0, background: '#0f1115', color: 'var(--text)', border: '1px solid #2a2f3a', borderRadius: 10, padding: '9px 10px', fontSize: 13 }}
+              />
+              <button disabled={busy} onClick={buyGram}>Купить</button>
+            </div>
+            {Number(gramAmount) > 0 && (() => {
+              const cost = Math.round(Number(gramAmount) * Number(state.ton.gramPrice) * 1e6) / 1e6;
+              const fee = Math.round(cost * Number(state.ton.gramFee) * 100) / 10000;
+              const total = Math.round((cost + fee) * 1e6) / 1e6;
+              return <div className="sub">Стоимость: {cost} TON + комиссия {fee} TON = {total} TON</div>;
+            })()}
+          </div>
+
           {currencyModal && (
             <div className="modal-backdrop" onClick={() => setCurrencyModal(false)}>
               <div className="modal" onClick={(e) => e.stopPropagation()}>

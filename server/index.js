@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS users (
   sparks INTEGER NOT NULL DEFAULT 0,
   balance INTEGER NOT NULL DEFAULT 0,
   ton INTEGER NOT NULL DEFAULT 0,
+  gram REAL NOT NULL DEFAULT 0,
   streak INTEGER NOT NULL DEFAULT 0,
   longest INTEGER NOT NULL DEFAULT 0,
   last_day TEXT,
@@ -172,6 +173,30 @@ CREATE TABLE IF NOT EXISTS trade_orders (
   created_at INTEGER NOT NULL,
   completed_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS ton_deposits (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  from_raw TEXT NOT NULL DEFAULT '',
+  from_friendly TEXT NOT NULL,
+  amount REAL NOT NULL,
+  fee_percent REAL NOT NULL,
+  credit REAL NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  tx_hash TEXT,
+  created_at INTEGER NOT NULL,
+  credited_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS ton_withdrawals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  address TEXT NOT NULL,
+  amount REAL NOT NULL,
+  fee REAL NOT NULL,
+  total REAL NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at INTEGER NOT NULL,
+  processed_at INTEGER
+);
 `);
 
 const ABOUT_DEFAULT = 'CEO BROKER — мини-приложение, где привычки превращаются в капитал: выполняй ежедневные задания, держи серию, получай искры, следи за рынком и открывай доступ к закрытым вебинарам. Материалы носят образовательный характер и не являются инвестиционной рекомендацией.';
@@ -188,9 +213,25 @@ const walletDiscount = () => {
   const n = row ? Number(row.value) : 10;
   return Number.isFinite(n) ? Math.max(0, Math.min(90, n)) : 10;
 };
+const numSetting = (key, def) => {
+  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+  const n = row ? Number(row.value) : def;
+  return Number.isFinite(n) ? n : def;
+};
+const TON_WALLET_DEFAULT = process.env.TON_WALLET || 'UQCYuK0NhXTrYcT5VMJxyu30pWwfRXIB8Ti1pehvX94hS8gc';
+const tonSettings = () => ({
+  wallet: (db.prepare("SELECT value FROM settings WHERE key = 'ton_wallet'").get() || {}).value || TON_WALLET_DEFAULT,
+  depositFee: numSetting('ton_deposit_fee', 5),
+  withdrawFee: numSetting('ton_withdraw_fee', 5),
+  min: numSetting('ton_min', 3),
+  max: numSetting('ton_max', 150),
+  gramPrice: numSetting('gram_price_ton', 1),
+  gramFee: numSetting('gram_fee', 5),
+});
 const userColNames = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
 if (!userColNames.includes('balance')) db.exec('ALTER TABLE users ADD COLUMN balance INTEGER NOT NULL DEFAULT 0');
 if (!userColNames.includes('ton')) db.exec('ALTER TABLE users ADD COLUMN ton INTEGER NOT NULL DEFAULT 0');
+if (!userColNames.includes('gram')) db.exec('ALTER TABLE users ADD COLUMN gram REAL NOT NULL DEFAULT 0');
 const orderColNames = db.prepare('PRAGMA table_info(trade_orders)').all().map((c) => c.name);
 if (!orderColNames.includes('proof')) db.exec("ALTER TABLE trade_orders ADD COLUMN proof TEXT NOT NULL DEFAULT ''");
 
@@ -319,6 +360,7 @@ function stateFor(user, day) {
       sparks: user.sparks,
       balance: user.balance || 0,
       ton: user.ton || 0,
+      gram: user.gram || 0,
       streak: user.streak,
       longest: user.longest,
       freezes: user.freezes,
@@ -345,6 +387,9 @@ function stateFor(user, day) {
     ].sort((a, b) => a.asset.localeCompare(b.asset) || a.side.localeCompare(b.side) || a.price - b.price),
     orders: db.prepare(`SELECT id, source, asset, side, price, advertiser, link, status, proof, created_at, completed_at
       FROM trade_orders WHERE user_id = ? ORDER BY id DESC LIMIT 100`).all(user.id),
+    ton: tonSettings(),
+    tonWithdrawals: db.prepare(`SELECT id, address, amount, fee, total, status, created_at, processed_at
+      FROM ton_withdrawals WHERE user_id = ? ORDER BY id DESC LIMIT 20`).all(user.id),
     about: aboutText(),
     wallet: { discount: walletDiscount(), topupAmounts: TOPUP_AMOUNTS, topupMin: 10, topupMax: 10000 },
     subs: db.prepare(`SELECT s.id, s.title, s.link, s.reward,
@@ -373,6 +418,7 @@ function stateFor(user, day) {
 // ---------- api handlers ----------
 async function stateHandler(req, res) {
   const day = dayOf();
+  try { await verifyTonDeposits(req.user.id); } catch (e) { console.warn('[ton] verify error:', e.message); }
   const m = String(new URL(req.url, 'http://localhost').searchParams.get('start') || '').match(/^ref_(\d+)$/);
   if (m) {
     const inviter = Number(m[1]);
@@ -587,6 +633,143 @@ async function completeOrderHandler(req, res) {
   if (order.status === 'done') return json(res, 409, { error: 'already_done' });
   db.prepare("UPDATE trade_orders SET status='pending', proof=?, completed_at=NULL WHERE id=?").run(proof, id);
   json(res, 200, { ok: true, state: stateFor(getUser(req.user.id), dayOf()) });
+}
+
+async function tonAccountRaw(address) {
+  try {
+    const r = await fetch(`https://tonapi.io/v2/accounts/${encodeURIComponent(address)}`, {
+      headers: { accept: 'application/json' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) return null;
+    const j = await r.json();
+    return j && j.address ? String(j.address) : null;
+  } catch (e) {
+    console.warn('[ton] account lookup failed:', e.message);
+    return null;
+  }
+}
+
+let tonVerifying = false;
+async function verifyTonDeposits(userId) {
+  if (tonVerifying) return;
+  tonVerifying = true;
+  try {
+    const pending = userId
+      ? db.prepare("SELECT * FROM ton_deposits WHERE status='pending' AND user_id=?").all(userId)
+      : db.prepare("SELECT * FROM ton_deposits WHERE status='pending'").all();
+    if (!pending.length) return;
+    const wallet = tonSettings().wallet;
+    const r = await fetch(`https://tonapi.io/v2/blockchain/accounts/${encodeURIComponent(wallet)}/transactions?limit=50`, {
+      headers: { accept: 'application/json' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) { console.warn('[ton] tonapi status', r.status); return; }
+    const j = await r.json();
+    const txs = (j && j.transactions) || [];
+    const rawCache = new Map();
+    for (const dep of pending) {
+      let fromRaw = rawCache.get(dep.from_friendly);
+      if (fromRaw === undefined) {
+        fromRaw = await tonAccountRaw(dep.from_friendly);
+        rawCache.set(dep.from_friendly, fromRaw);
+      }
+      if (!fromRaw) continue;
+      for (const tx of txs) {
+        const msg = tx.in_msg;
+        if (!msg || msg.msg_type !== 'int_msg' || !msg.source || msg.source.address !== fromRaw) continue;
+        const valueTon = Number(msg.value) / 1e9;
+        if (!Number.isFinite(valueTon) || Math.abs(valueTon - dep.amount) > 0.001) continue;
+        if (tx.utime && tx.utime * 1000 < dep.created_at - 180_000) continue;
+        if (db.prepare('SELECT 1 AS x FROM ton_deposits WHERE tx_hash=?').get(tx.hash)) continue;
+        try {
+          db.exec('BEGIN');
+          const info = db.prepare("UPDATE ton_deposits SET status='credited', tx_hash=?, credited_at=? WHERE id=? AND status='pending'")
+            .run(tx.hash, Date.now(), dep.id);
+          if (info.changes) db.prepare('UPDATE users SET ton = ton + ? WHERE id=?').run(dep.credit, dep.user_id);
+          db.exec('COMMIT');
+          if (info.changes) console.log('[ton] deposit credited', dep.id, dep.user_id, dep.credit);
+        } catch (e) {
+          try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+          console.warn('[ton] credit failed:', e.message);
+        }
+        break;
+      }
+    }
+    db.prepare("UPDATE ton_deposits SET status='rejected' WHERE status='pending' AND created_at < ?")
+      .run(Date.now() - 24 * 3600_000);
+  } catch (e) {
+    console.warn('[ton] verify failed:', e.message);
+  } finally {
+    tonVerifying = false;
+  }
+}
+
+async function tonDepositHandler(req, res) {
+  const b = await readBody(req);
+  const amount = Number(b.amount);
+  const wallet = String(b.wallet || '').trim();
+  const cfg = tonSettings();
+  if (!wallet) return json(res, 400, { error: 'wallet_required' });
+  if (!Number.isFinite(amount) || amount < cfg.min || amount > cfg.max) {
+    return json(res, 400, { error: 'amount_range', min: cfg.min, max: cfg.max });
+  }
+  const fee = Math.round(amount * cfg.depositFee * 100) / 10000;
+  const credit = Math.round((amount - fee) * 1e6) / 1e6;
+  const raw = await tonAccountRaw(wallet);
+  const info = db.prepare(`INSERT INTO ton_deposits(user_id, from_raw, from_friendly, amount, fee_percent, credit, status, created_at)
+    VALUES (?,?,?,?,?,?,'pending',?)`).run(req.user.id, raw || '', wallet, amount, cfg.depositFee, credit, Date.now());
+  setTimeout(() => { verifyTonDeposits().catch(() => {}); }, 6000);
+  json(res, 200, { ok: true, id: Number(info.lastInsertRowid), amount, fee, credit });
+}
+
+async function tonWithdrawHandler(req, res) {
+  const b = await readBody(req);
+  const amount = Number(b.amount);
+  const address = String(b.address || '').trim();
+  const cfg = tonSettings();
+  if (!address) return json(res, 400, { error: 'address_required' });
+  if (!Number.isFinite(amount) || amount < cfg.min || amount > cfg.max) {
+    return json(res, 400, { error: 'amount_range', min: cfg.min, max: cfg.max });
+  }
+  const fee = Math.round(amount * cfg.withdrawFee * 100) / 10000;
+  const total = Math.round((amount + fee) * 1e6) / 1e6;
+  const user = getUser(req.user.id);
+  if ((user.ton || 0) + 1e-9 < total) return json(res, 400, { error: 'not_enough_ton' });
+  try {
+    db.exec('BEGIN');
+    db.prepare('UPDATE users SET ton = ton - ? WHERE id=?').run(total, user.id);
+    db.prepare(`INSERT INTO ton_withdrawals(user_id, address, amount, fee, total, status, created_at)
+      VALUES (?,?,?,?,?,'pending',?)`).run(user.id, address, amount, fee, total, Date.now());
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    console.warn('[ton] withdraw failed:', e.message);
+    return json(res, 500, { error: 'server_error' });
+  }
+  json(res, 200, { ok: true, state: stateFor(getUser(user.id), dayOf()) });
+}
+
+async function buyGramHandler(req, res) {
+  const b = await readBody(req);
+  const amount = Number(b.amount);
+  const cfg = tonSettings();
+  if (!Number.isFinite(amount) || amount <= 0) return json(res, 400, { error: 'bad_amount' });
+  const cost = Math.round(amount * cfg.gramPrice * 1e6) / 1e6;
+  const fee = Math.round(cost * cfg.gramFee * 100) / 10000;
+  const total = Math.round((cost + fee) * 1e6) / 1e6;
+  const user = getUser(req.user.id);
+  if ((user.ton || 0) + 1e-9 < total) return json(res, 400, { error: 'not_enough_ton' });
+  try {
+    db.exec('BEGIN');
+    db.prepare('UPDATE users SET ton = ton - ?, gram = gram + ? WHERE id=?').run(total, amount, user.id);
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    console.warn('[gram] buy failed:', e.message);
+    return json(res, 500, { error: 'server_error' });
+  }
+  json(res, 200, { ok: true, cost, fee, total, state: stateFor(getUser(user.id), dayOf()) });
 }
 
 async function buyBalanceHandler(req, res) {
@@ -972,7 +1155,7 @@ async function ownerCommand(msg, name, arg) {
   const reply = (text) => tgCall('sendMessage', { chat_id: msg.chat.id, text });
   const id = msg.from.id;
   if (name === 'admin' || name === 'help') {
-    return reply(`Твой Telegram ID: ${id}\n\nКоманды владельца:\n/give_sparks 999999\n/give_stars 500\n/give_ton 10\n/give_freeze 5\n/give_boost 24\n/set_streak 30\n/set_level 10\n/give_sub 1\n/give_webinar 1`);
+    return reply(`Твой Telegram ID: ${id}\n\nКоманды владельца:\n/give_sparks 999999\n/give_stars 500\n/give_ton 10\n/give_gram 100\n/give_freeze 5\n/give_boost 24\n/set_streak 30\n/set_level 10\n/give_sub 1\n/give_webinar 1`);
   }
   if (!OWNER_IDS.has(id)) return reply('Команда доступна только владельцу.');
 
@@ -1001,6 +1184,12 @@ async function ownerCommand(msg, name, arg) {
       if (valid) {
         db.prepare('UPDATE users SET ton = ton + ? WHERE id=?').run(value, id);
         done = `+${value} TON`;
+      }
+      break;
+    case 'give_gram':
+      if (valid) {
+        db.prepare('UPDATE users SET gram = gram + ? WHERE id=?').run(value, id);
+        done = `+${value} GRAM`;
       }
       break;
     case 'give_freeze':
@@ -1503,6 +1692,62 @@ async function adminApi(req, res, url) {
     return json(res, 200, { ok: true, offers: offerList() });
   }
 
+  if (url.pathname === '/api/admin/ton/settings' && req.method === 'GET') {
+    return json(res, 200, { settings: tonSettings() });
+  }
+  if (url.pathname === '/api/admin/ton/settings/save' && req.method === 'POST') {
+    const b = await readBody(req);
+    const wallet = String(b.wallet || '').trim();
+    const depositFee = Math.max(0, Math.min(50, Number(b.depositFee) || 0));
+    const withdrawFee = Math.max(0, Math.min(50, Number(b.withdrawFee) || 0));
+    const min = Math.max(0.1, Number(b.min) || 3);
+    const max = Math.max(min, Number(b.max) || 150);
+    const gramPrice = Math.max(0.000001, Number(b.gramPrice) || 1);
+    const gramFee = Math.max(0, Math.min(50, Number(b.gramFee) || 0));
+    setSetting('ton_wallet', wallet);
+    setSetting('ton_deposit_fee', depositFee);
+    setSetting('ton_withdraw_fee', withdrawFee);
+    setSetting('ton_min', min);
+    setSetting('ton_max', max);
+    setSetting('gram_price_ton', gramPrice);
+    setSetting('gram_fee', gramFee);
+    return json(res, 200, { ok: true, settings: tonSettings() });
+  }
+  const tonWithdrawalsList = () => db.prepare(`SELECT w.*, u.first_name, u.username FROM ton_withdrawals w
+    LEFT JOIN users u ON u.id = w.user_id ORDER BY w.id DESC LIMIT 200`).all();
+  if (url.pathname === '/api/admin/ton/withdrawals' && req.method === 'GET') {
+    return json(res, 200, { withdrawals: tonWithdrawalsList() });
+  }
+  if (url.pathname === '/api/admin/ton/withdrawals/complete' && req.method === 'POST') {
+    const b = await readBody(req);
+    db.prepare("UPDATE ton_withdrawals SET status='sent', processed_at=? WHERE id=? AND status='pending'")
+      .run(Date.now(), Number(b.id));
+    return json(res, 200, { ok: true, withdrawals: tonWithdrawalsList() });
+  }
+  if (url.pathname === '/api/admin/ton/withdrawals/reject' && req.method === 'POST') {
+    const b = await readBody(req);
+    const id = Number(b.id);
+    const w = db.prepare("SELECT * FROM ton_withdrawals WHERE id=? AND status='pending'").get(id);
+    if (w) {
+      try {
+        db.exec('BEGIN');
+        db.prepare("UPDATE ton_withdrawals SET status='rejected', processed_at=? WHERE id=?").run(Date.now(), id);
+        db.prepare('UPDATE users SET ton = ton + ? WHERE id=?').run(w.total, w.user_id);
+        db.exec('COMMIT');
+      } catch (e) {
+        try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+        console.warn('[ton] reject failed:', e.message);
+        return json(res, 500, { error: 'server_error' });
+      }
+    }
+    return json(res, 200, { ok: true, withdrawals: tonWithdrawalsList() });
+  }
+  if (url.pathname === '/api/admin/ton/deposits' && req.method === 'GET') {
+    return json(res, 200, {
+      deposits: db.prepare('SELECT * FROM ton_deposits ORDER BY id DESC LIMIT 200').all(),
+    });
+  }
+
   return json(res, 404, { error: 'not_found' });
 }
 
@@ -1515,6 +1760,9 @@ const AUTHED = {
   'POST /api/sub': subHandler,
   'POST /api/orders': createOrderHandler,
   'POST /api/orders/complete': completeOrderHandler,
+  'POST /api/ton/deposit': tonDepositHandler,
+  'POST /api/ton/withdraw': tonWithdrawHandler,
+  'POST /api/gram/buy': buyGramHandler,
   'POST /api/buy-with-balance': buyBalanceHandler,
   'POST /api/redeem': redeemHandler,
 };
@@ -1537,6 +1785,18 @@ async function handler(req, res) {
     }
     if (key === 'POST /api/telegram/webhook') return await webhookHandler(req, res);
 
+    if (req.method === 'GET' && url.pathname === '/tonconnect-manifest.json') {
+      const base = WEBAPP_URL || `https://${req.headers.host}`;
+      const buf = Buffer.from(JSON.stringify({ url: base, name: 'CEO BROKER', iconUrl: `${base}/icon.png` }));
+      res.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        'access-control-allow-origin': '*',
+        'content-length': buf.length,
+      });
+      res.end(buf);
+      return;
+    }
     if (req.method === 'GET' && url.pathname === '/admin') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       res.end(ADMIN_HTML);
@@ -1590,3 +1850,4 @@ http.createServer(handler).listen(PORT, () => {
 
 refreshFlips();
 setInterval(refreshFlips, FLIP_POLL_MS);
+setInterval(() => { verifyTonDeposits().catch(() => {}); }, 30000);

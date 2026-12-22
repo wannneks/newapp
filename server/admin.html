@@ -68,6 +68,20 @@
   </form>
   <div id="offerlist"></div>
 
+  <h2>TON и комиссии</h2>
+  <form id="tonform" onsubmit="saveTon(event)">
+    <label>Кошелёк для приёма TON (и комиссий)</label><input name="wallet" placeholder="UQ...">
+    <label>Комиссия за ввод, %</label><input name="depositFee" type="number" step="any" min="0" max="50" value="5">
+    <label>Комиссия за вывод, %</label><input name="withdrawFee" type="number" step="any" min="0" max="50" value="5">
+    <label>Минимум TON</label><input name="min" type="number" step="any" min="0.1" value="3">
+    <label>Максимум TON</label><input name="max" type="number" step="any" min="0.1" value="150">
+    <label>Курс: 1 GRAM = сколько TON</label><input name="gramPrice" type="number" step="any" min="0.000001" value="1">
+    <label>Комиссия за покупку GRAM, %</label><input name="gramFee" type="number" step="any" min="0" max="50" value="5">
+    <button type="submit">Сохранить TON-настройки</button>
+  </form>
+  <h2>Вывод TON (заявки)</h2>
+  <div id="tonwithdrawals"></div>
+
   <h2>Текст «О боте» (внизу на Главной)</h2>
   <textarea id="abouttext" rows="6"></textarea>
   <button onclick="saveAbout()">Сохранить текст</button>
@@ -132,6 +146,8 @@ async function show() {
     await showWallet();
     await showOrders();
     await showOffers();
+    await showTonSettings();
+    await showTonWithdrawals();
   } catch (e) {
     if (e.message === 'Неверный пароль админки') {
       localStorage.removeItem('adminKey');
@@ -204,6 +220,63 @@ async function saveAbout() {
     alert('Ошибка: ' + e.message);
   }
 }
+async function showTonSettings() {
+  const d = await call('/api/admin/ton/settings');
+  const s = d.settings || {};
+  const f = document.getElementById('tonform');
+  if (!f) return;
+  f.elements.wallet.value = s.wallet || '';
+  f.elements.depositFee.value = s.depositFee;
+  f.elements.withdrawFee.value = s.withdrawFee;
+  f.elements.min.value = s.min;
+  f.elements.max.value = s.max;
+  f.elements.gramPrice.value = s.gramPrice;
+  f.elements.gramFee.value = s.gramFee;
+}
+async function saveTon(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  try {
+    await call('/api/admin/ton/settings/save', {
+      wallet: f.get('wallet'),
+      depositFee: Number(f.get('depositFee')),
+      withdrawFee: Number(f.get('withdrawFee')),
+      min: Number(f.get('min')),
+      max: Number(f.get('max')),
+      gramPrice: Number(f.get('gramPrice')),
+      gramFee: Number(f.get('gramFee')),
+    });
+    await showTonSettings();
+    alert('Настройки TON сохранены ✅');
+  } catch (err) {
+    alert('Ошибка: ' + err.message);
+  }
+}
+async function showTonWithdrawals() {
+  const d = await call('/api/admin/ton/withdrawals');
+  const list = d.withdrawals || [];
+  document.getElementById('tonwithdrawals').innerHTML = list.map((w) => `
+    <div class="card">
+      <b>${Number(w.amount).toLocaleString('ru-RU')} TON</b>
+      <span style="color:#99a">· ${w.status === 'pending' ? 'на обработке' : w.status === 'sent' ? 'отправлено' : 'отклонено'} · id ${w.id}</span>
+      <div style="font-size:13px;color:#99a">комиссия ${Number(w.fee).toLocaleString('ru-RU')} TON · списано ${Number(w.total).toLocaleString('ru-RU')} TON</div>
+      <div style="font-size:12px;color:#99a">пользователь: ${esc(w.username || w.first_name || '')} (${w.user_id}) · ${new Date(w.created_at).toLocaleString('ru-RU')}</div>
+      <div style="font-size:12px;color:#ffd166;word-break:break-all">${esc(w.address)}</div>
+      <div style="margin-top:6px">
+        ${w.status === 'pending' ? `<button onclick="tonComplete(${w.id})">Отправил</button><button onclick="tonReject(${w.id})" style="background:#b33">Отклонить</button>` : ''}
+      </div>
+    </div>`).join('') || '<p>Заявок нет.</p>';
+}
+async function tonComplete(id) {
+  try { await call('/api/admin/ton/withdrawals/complete', { id }); await showTonWithdrawals(); }
+  catch (e) { alert('Ошибка: ' + e.message); }
+}
+async function tonReject(id) {
+  if (!confirm('Отклонить заявку и вернуть TON на баланс?')) return;
+  try { await call('/api/admin/ton/withdrawals/reject', { id }); await showTonWithdrawals(); }
+  catch (e) { alert('Ошибка: ' + e.message); }
+}
+
 async function showOffers() {
   const d = await call('/api/admin/offers');
   offers = d.offers || [];
