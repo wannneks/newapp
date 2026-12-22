@@ -32,6 +32,7 @@ const fmtPrice = (v, cur) => {
 
 const discounted = (price, discount) => Math.ceil((Number(price) * (100 - (Number(discount) || 0))) / 100);
 const STAR_USD = 0.013;
+const CUR_NAMES = { STAR: 'Звёзды', RUB: 'Рубли', USD: 'Доллары', TON: 'TON' };
 
 function MarketChart({ points, prevClose, up }) {
   if (!points || points.length < 2) return null;
@@ -71,15 +72,14 @@ function MarketChart({ points, prevClose, up }) {
 
 const TABS = [
   { id: 'home', label: 'Главная' },
+  { id: 'profile', label: 'Профиль' },
   { id: 'flips', label: 'P2P' },
   { id: 'orders', label: 'Ордера' },
   { id: 'wallet', label: 'Кошелёк' },
   { id: 'webinars', label: 'Вебинары' },
   { id: 'tasks', label: 'Задания' },
-  { id: 'journal', label: 'Ежедневник' },
   { id: 'rates', label: 'Курсы' },
   { id: 'shop', label: 'Магазин' },
-  { id: 'season', label: 'Сезон' },
 ];
 
 export default function App() {
@@ -95,8 +95,12 @@ export default function App() {
   const [marketSym, setMarketSym] = useState('^GSPC');
   const [marketBusy, setMarketBusy] = useState(false);
   const [walletCur, setWalletCur] = useState(() => {
-    try { return localStorage.getItem('walletCur') || 'STAR'; } catch { return 'STAR'; }
+    try {
+      const v = localStorage.getItem('walletCur');
+      return ['STAR', 'RUB', 'USD', 'TON'].includes(v) ? v : 'STAR';
+    } catch { return 'STAR'; }
   });
+  const [currencyModal, setCurrencyModal] = useState(false);
   const [topupCustom, setTopupCustom] = useState('');
   const [flipAsset, setFlipAsset] = useState('BTC');
   const [flipSide, setFlipSide] = useState('buy');
@@ -332,12 +336,17 @@ export default function App() {
   const boosted = u.boost_until > Date.now();
   const refLink = state.referral.link;
   const usdRub = Number(rates?.pairs?.find((p) => p.code === 'USD')?.value) || 83;
-  const inCur = (bal, cur) => cur === 'RUB'
-    ? `${Math.round((bal || 0) * STAR_USD * usdRub).toLocaleString('ru-RU')} ₽`
-    : cur === 'USD'
-      ? `$${((bal || 0) * STAR_USD).toFixed(2)}`
-      : `${bal || 0} ⭐`;
+  const tonUsd = Number((rates?.crypto || []).find((c) => c.code === 'TON')?.usd);
+  const inCur = (bal, cur) => {
+    if (cur === 'RUB') return `${Math.round((bal || 0) * STAR_USD * usdRub).toLocaleString('ru-RU')} ₽`;
+    if (cur === 'USD') return `$${((bal || 0) * STAR_USD).toFixed(2)}`;
+    if (cur === 'TON') {
+      return tonUsd ? `${((bal || 0) * STAR_USD / tonUsd).toLocaleString('ru-RU', { maximumFractionDigits: 4 })} TON` : '— TON';
+    }
+    return `${bal || 0} ⭐`;
+  };
   const altCur = walletCur === 'STAR' ? 'RUB' : 'STAR';
+  const avatarUrl = tg.initDataUnsafe?.user?.photo_url || '';
 
   return (
     <div className="wrap">
@@ -364,6 +373,64 @@ export default function App() {
       </div>
 
       {msg && <div className="toast">{msg}</div>}
+
+      {tab === 'profile' && (
+        <div className="list">
+          <div className="card" style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+            {avatarUrl ? (
+              <img src={avatarUrl} alt="" style={{ width: 56, height: 56, borderRadius: '50%', objectFit: 'cover' }} />
+            ) : (
+              <div style={{ width: 56, height: 56, borderRadius: '50%', background: '#2b3442', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 22, fontWeight: 700 }}>
+                {(u.first_name || 'П')[0].toUpperCase()}
+              </div>
+            )}
+            <div>
+              <div className="title">{u.first_name || 'Пользователь'}</div>
+              <div className="sub">{u.username ? '@' + u.username : 'ID ' + u.id}</div>
+              <div className="sub">Уровень {u.level} · до следующего: {7 - (u.longest % 7)} дн. серии</div>
+            </div>
+          </div>
+          <div className="card">
+            <div className="title">Статистика</div>
+            <div className="stats" style={{ marginTop: 10 }}>
+              <div className="stat"><b>{u.sparks}</b><span>искры</span></div>
+              <div className="stat"><b>{u.balance || 0}</b><span>баланс ⭐</span></div>
+              <div className="stat"><b>{(u.ton || 0).toLocaleString('ru-RU')}</b><span>TON</span></div>
+            </div>
+            <div className="sub" style={{ marginTop: 10 }}>
+              Telegram ID: {u.id} · серия: {u.streak} дн. · рекорд: {u.longest} дн.
+            </div>
+          </div>
+          <div className="card">
+            <div className="title">Реферальная программа</div>
+            <div className="sub">Приглашено: {state.referral.count}. За друга после чекина: +50 тебе, +25 ему.</div>
+            {refLink ? (
+              <>
+                <div className="sub" style={{ wordBreak: 'break-all', marginTop: 6 }}>{refLink}</div>
+                <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+                  <button
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(refLink);
+                        setMsg('Ссылка скопирована');
+                      } catch {
+                        setMsg('Не удалось скопировать ссылку');
+                      }
+                    }}
+                  >Скопировать ссылку</button>
+                  <button
+                    style={{ background: '#2b3442' }}
+                    onClick={() => tg.openTelegramLink(`https://t.me/share/url?url=${encodeURIComponent(refLink)}&text=${encodeURIComponent('Копи привычки и собирай искры 🔥')}`)}
+                  >Позвать друга</button>
+                </div>
+              </>
+            ) : (
+              <div className="sub">Ссылка появится после настройки BOT_USERNAME.</div>
+            )}
+          </div>
+          <div className="note">Профиль строится из данных Telegram. Внутренний баланс не выводится и не обменивается на реальные деньги.</div>
+        </div>
+      )}
 
       {tab === 'home' && (
         <div className="list">
@@ -657,21 +724,13 @@ export default function App() {
             <div className="sub">TON: <span style={{ color: 'var(--text)', fontWeight: 600 }}>{(u.ton || 0).toLocaleString('ru-RU')} TON</span></div>
             <div className="sub">Курс условный: 1 ⭐ ≈ $0.013. Баланс внутренний.</div>
             <div className="sub">Скидка при оплате с баланса: {state.wallet.discount}%</div>
-            <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
-              {[['STAR', '⭐'], ['RUB', '₽'], ['USD', '$']].map(([id, label]) => (
-                <button
-                  key={id}
-                  className={walletCur === id ? 'chip active' : 'chip'}
-                  onClick={() => {
-                    setWalletCur(id);
-                    try { localStorage.setItem('walletCur', id); } catch { /* ignore */ }
-                  }}
-                >{label}</button>
-              ))}
+            <div className="currency-switch" onClick={() => setCurrencyModal(true)}>
+              <span>Валюта: <b>{CUR_NAMES[walletCur] || 'Звёзды'}</b></span>
+              <span style={{ color: 'var(--accent)' }}>Сменить ›</span>
             </div>
             <div className="sub">Баланс показывается в выбранной валюте. Вывод и обмен на реальные деньги невозможны.</div>
           </div>
-          <div className="card">
+          <div className="card" id="topup">
             <div className="title">Пополнить баланс</div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
               {state.wallet.topupAmounts.map((a) => (
@@ -702,6 +761,39 @@ export default function App() {
             </div>
             <div className="sub">Любое целое число от {state.wallet.topupMin} до {state.wallet.topupMax} ⭐.</div>
           </div>
+          {currencyModal && (
+            <div className="modal-backdrop" onClick={() => setCurrencyModal(false)}>
+              <div className="modal" onClick={(e) => e.stopPropagation()}>
+                <div className="title" style={{ marginBottom: 6 }}>Валюта</div>
+                {['RUB', 'USD', 'TON', 'STAR'].map((cur) => (
+                  <div
+                    key={cur}
+                    className="currency-row"
+                    onClick={() => {
+                      setWalletCur(cur);
+                      try { localStorage.setItem('walletCur', cur); } catch { /* ignore */ }
+                    }}
+                  >
+                    <span className="currency-name">{CUR_NAMES[cur]}</span>
+                    <span className="currency-val">
+                      {inCur(u.balance || 0, cur)}{' '}
+                      <span className={walletCur === cur ? 'radio-on' : 'radio'}>{walletCur === cur ? '●' : '○'}</span>
+                    </span>
+                  </div>
+                ))}
+                <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
+                  <button style={{ flex: 1, background: '#2b3442' }} onClick={() => setCurrencyModal(false)}>Кошелёк</button>
+                  <button
+                    style={{ flex: 1 }}
+                    onClick={() => {
+                      setCurrencyModal(false);
+                      setTimeout(() => document.getElementById('topup')?.scrollIntoView({ behavior: 'smooth' }), 60);
+                    }}
+                  >Пополнить</button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

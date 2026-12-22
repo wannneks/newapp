@@ -49,17 +49,6 @@
   </form>
   <div id="sublist"></div>
 
-  <h2>Ежедневник (бесплатные курсы)</h2>
-  <form id="courseform" onsubmit="saveCourse(event)">
-    <input type="hidden" name="id">
-    <label>Заголовок</label><input name="title" placeholder="Курс на сегодня" required>
-    <label>Дата / подпись</label><input name="day" placeholder="Например: 17 декабря">
-    <label>Текст курса</label><textarea name="body" rows="8"></textarea>
-    <button type="submit">Сохранить курс</button>
-    <button type="button" onclick="resetCourse()" style="background:#555">Очистить</button>
-  </form>
-  <div id="courselist"></div>
-
   <h2>Текст «О боте» (внизу на Главной)</h2>
   <textarea id="abouttext" rows="6"></textarea>
   <button onclick="saveAbout()">Сохранить текст</button>
@@ -119,7 +108,6 @@ async function show() {
         </div>
       </div>`).join('') || '<p>Пока пусто.</p>';
     await showSubs();
-    await showCourses();
     await showAbout();
     await showWallet();
     await showOrders();

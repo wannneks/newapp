@@ -75,3 +75,25 @@ button:disabled { opacity: 0.45; cursor: default; }
 .done { font-size: 13px; color: var(--hint); }
 .note { font-size: 11px; color: var(--hint); line-height: 1.5; padding: 0 4px; }
 .empty { text-align: center; padding: 60px 0; color: var(--hint); }
+
+.currency-switch {
+  display: flex; justify-content: space-between; align-items: center; margin-top: 10px;
+  padding: 10px 12px; border-radius: 12px; background: rgba(255, 255, 255, 0.05);
+  cursor: pointer; font-size: 14px; color: var(--hint);
+}
+.currency-switch b { color: var(--text); }
+
+.modal-backdrop {
+  position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55); display: flex;
+  align-items: center; justify-content: center; z-index: 50; padding: 16px;
+}
+.modal { width: 100%; max-width: 420px; background: var(--card); border-radius: 18px; padding: 16px; }
+.currency-row {
+  display: flex; justify-content: space-between; align-items: center; padding: 12px 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07); cursor: pointer; font-size: 14px;
+}
+.currency-row:last-of-type { border-bottom: none; }
+.currency-name { display: flex; align-items: center; gap: 8px; }
+.currency-val { color: var(--hint); font-size: 13px; }
+.radio { color: var(--hint); }
+.radio-on { color: var(--accent); }
