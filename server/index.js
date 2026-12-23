@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS users (
   balance INTEGER NOT NULL DEFAULT 0,
   ton INTEGER NOT NULL DEFAULT 0,
   gram REAL NOT NULL DEFAULT 0,
+  usdt REAL NOT NULL DEFAULT 0,
   streak INTEGER NOT NULL DEFAULT 0,
   longest INTEGER NOT NULL DEFAULT 0,
   last_day TEXT,
@@ -231,6 +232,8 @@ const tonSettings = () => ({
   max: numSetting('ton_max', 150),
   gramPrice: numSetting('gram_price_ton', 1),
   gramFee: numSetting('gram_fee', 5),
+  usdtPrice: numSetting('usdt_price_ton', 1),
+  usdtFee: numSetting('usdt_fee', 5),
   feesEnabled: numSetting('fees_enabled', 1) !== 0,
 });
 
@@ -243,6 +246,7 @@ const userColNames = db.prepare('PRAGMA table_info(users)').all().map((c) => c.n
 if (!userColNames.includes('balance')) db.exec('ALTER TABLE users ADD COLUMN balance INTEGER NOT NULL DEFAULT 0');
 if (!userColNames.includes('ton')) db.exec('ALTER TABLE users ADD COLUMN ton INTEGER NOT NULL DEFAULT 0');
 if (!userColNames.includes('gram')) db.exec('ALTER TABLE users ADD COLUMN gram REAL NOT NULL DEFAULT 0');
+if (!userColNames.includes('usdt')) db.exec('ALTER TABLE users ADD COLUMN usdt REAL NOT NULL DEFAULT 0');
 const depositColNames = db.prepare('PRAGMA table_info(ton_deposits)').all().map((c) => c.name);
 if (!depositColNames.includes('wallet')) db.exec("ALTER TABLE ton_deposits ADD COLUMN wallet TEXT NOT NULL DEFAULT ''");
 const offerColNames = db.prepare('PRAGMA table_info(manual_offers)').all().map((c) => c.name);
@@ -376,6 +380,7 @@ function stateFor(user, day) {
       balance: user.balance || 0,
       ton: user.ton || 0,
       gram: user.gram || 0,
+      usdt: user.usdt || 0,
       streak: user.streak,
       longest: user.longest,
       freezes: user.freezes,
@@ -819,6 +824,29 @@ async function deleteUserOfferHandler(req, res) {
   json(res, 200, { ok: true, state: stateFor(getUser(req.user.id), dayOf()) });
 }
 
+async function buyUsdtHandler(req, res) {
+  const b = await readBody(req);
+  const amount = Number(b.amount);
+  const cfg = tonSettings();
+  if (!Number.isFinite(amount) || amount <= 0) return json(res, 400, { error: 'bad_amount' });
+  const cost = Math.round(amount * cfg.usdtPrice * 1e6) / 1e6;
+  const usdtFeePct = cfg.feesEnabled ? cfg.usdtFee : 0;
+  const fee = Math.round(cost * usdtFeePct * 100) / 10000;
+  const total = Math.round((cost + fee) * 1e6) / 1e6;
+  const user = getUser(req.user.id);
+  if ((user.ton || 0) + 1e-9 < total) return json(res, 400, { error: 'not_enough_ton' });
+  try {
+    db.exec('BEGIN');
+    db.prepare('UPDATE users SET ton = ton - ?, usdt = usdt + ? WHERE id=?').run(total, amount, user.id);
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    console.warn('[usdt] buy failed:', e.message);
+    return json(res, 500, { error: 'server_error' });
+  }
+  json(res, 200, { ok: true, cost, fee, total, state: stateFor(getUser(user.id), dayOf()) });
+}
+
 async function buyGramHandler(req, res) {
   const b = await readBody(req);
   const amount = Number(b.amount);
@@ -1225,7 +1253,7 @@ async function ownerCommand(msg, name, arg) {
   const reply = (text) => tgCall('sendMessage', { chat_id: msg.chat.id, text });
   const id = msg.from.id;
   if (name === 'admin' || name === 'help') {
-    return reply(`Твой Telegram ID: ${id}\n\nКоманды владельца:\n/give_sparks 999999\n/give_stars 500\n/give_ton 10\n/give_gram 100\n/give_freeze 5\n/give_boost 24\n/set_streak 30\n/set_level 10\n/give_sub 1\n/give_webinar 1`);
+    return reply(`Твой Telegram ID: ${id}\n\nКоманды владельца:\n/give_sparks 999999\n/give_stars 500\n/give_ton 10\n/give_gram 100\n/give_usdt 100\n/give_freeze 5\n/give_boost 24\n/set_streak 30\n/set_level 10\n/give_sub 1\n/give_webinar 1`);
   }
   if (!OWNER_IDS.has(id)) return reply('Команда доступна только владельцу.');
 
@@ -1260,6 +1288,12 @@ async function ownerCommand(msg, name, arg) {
       if (valid) {
         db.prepare('UPDATE users SET gram = gram + ? WHERE id=?').run(value, id);
         done = `+${value} GRAM`;
+      }
+      break;
+    case 'give_usdt':
+      if (valid) {
+        db.prepare('UPDATE users SET usdt = usdt + ? WHERE id=?').run(value, id);
+        done = `+${value} USDT`;
       }
       break;
     case 'give_freeze':
@@ -1782,6 +1816,8 @@ async function adminApi(req, res, url) {
     const max = Math.max(Math.max(depositMin, withdrawMin), Number(b.max) || 150);
     const gramPrice = Math.max(0.000001, Number(b.gramPrice) || 1);
     const gramFee = Math.max(0, Math.min(50, Number(b.gramFee) || 0));
+    const usdtPrice = Math.max(0.000001, Number(b.usdtPrice) || 1);
+    const usdtFee = Math.max(0, Math.min(50, Number(b.usdtFee) || 0));
     const feesEnabled = b.feesEnabled === 0 || b.feesEnabled === false || b.feesEnabled === '0' ? 0 : 1;
     setSetting('ton_wallet', wallet);
     setSetting('ton_deposit_fee', depositFee);
@@ -1791,6 +1827,8 @@ async function adminApi(req, res, url) {
     setSetting('ton_max', max);
     setSetting('gram_price_ton', gramPrice);
     setSetting('gram_fee', gramFee);
+    setSetting('usdt_price_ton', usdtPrice);
+    setSetting('usdt_fee', usdtFee);
     setSetting('fees_enabled', feesEnabled);
     return json(res, 200, { ok: true, settings: tonSettings() });
   }
@@ -1844,6 +1882,7 @@ const AUTHED = {
   'POST /api/ton/deposit': tonDepositHandler,
   'POST /api/ton/withdraw': tonWithdrawHandler,
   'POST /api/gram/buy': buyGramHandler,
+  'POST /api/usdt/buy': buyUsdtHandler,
   'POST /api/p2p/offer': createUserOfferHandler,
   'POST /api/p2p/offer/delete': deleteUserOfferHandler,
   'POST /api/buy-with-balance': buyBalanceHandler,

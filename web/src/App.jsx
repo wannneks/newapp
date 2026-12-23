@@ -115,6 +115,7 @@ export default function App() {
   const [tonWithdrawAmount, setTonWithdrawAmount] = useState('');
   const [tonWithdrawAddr, setTonWithdrawAddr] = useState('');
   const [gramAmount, setGramAmount] = useState('');
+  const [usdtAmount, setUsdtAmount] = useState('');
   const [offerAsset, setOfferAsset] = useState('BTC');
   const [offerSide, setOfferSide] = useState('sell');
   const [offerPrice, setOfferPrice] = useState('');
@@ -424,6 +425,27 @@ export default function App() {
       setMsg('Предложение удалено');
     } catch (e) {
       setMsg(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function buyUsdt() {
+    const amount = Number(usdtAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setMsg('Укажите количество USDT');
+      return;
+    }
+    if (busy) return;
+    setBusy(true);
+    setMsg('');
+    try {
+      const r = await api('/api/usdt/buy', { method: 'POST', body: JSON.stringify({ amount }) });
+      setState(r.state);
+      setMsg(`Куплено ${amount} USDT`);
+      setUsdtAmount('');
+    } catch (e) {
+      setMsg(e.message === 'not_enough_ton' ? 'Недостаточно TON на балансе' : e.message);
     } finally {
       setBusy(false);
     }
@@ -1008,6 +1030,7 @@ export default function App() {
             <div className="sub">В других валютах: {inCur(u.balance || 0, altCur)}</div>
             <div className="sub">TON: <span style={{ color: 'var(--text)', fontWeight: 600 }}>{(u.ton || 0).toLocaleString('ru-RU')} TON</span></div>
             <div className="sub">GRAM: <span style={{ color: 'var(--text)', fontWeight: 600 }}>{(u.gram || 0).toLocaleString('ru-RU')} GRAM</span></div>
+            <div className="sub">USDT: <span style={{ color: 'var(--text)', fontWeight: 600 }}>{(u.usdt || 0).toLocaleString('ru-RU')} USDT</span></div>
             <div className="sub">Курс условный: 1 ⭐ ≈ $0.013. Баланс внутренний.</div>
             <div className="sub">Скидка при оплате с баланса: {state.wallet.discount}%</div>
             <div className="currency-switch" onClick={() => setCurrencyModal(true)}>
@@ -1131,6 +1154,34 @@ export default function App() {
               const cost = Math.round(Number(gramAmount) * Number(state.ton.gramPrice) * 1e6) / 1e6;
               const gramFeePct = state.ton.feesEnabled ? Number(state.ton.gramFee) : 0;
               const fee = Math.round(cost * gramFeePct * 100) / 10000;
+              const total = Math.round((cost + fee) * 1e6) / 1e6;
+              return <div className="sub">Стоимость: {cost} TON + комиссия {fee} TON = {total} TON</div>;
+            })()}
+          </div>
+
+          <div className="card">
+            <div className="title">Купить USDT</div>
+            <div className="sub">
+              Курс: 1 USDT = {state.ton.usdtPrice} TON · комиссия {state.ton.feesEnabled ? state.ton.usdtFee : 0}%. Оплата с TON-баланса.
+            </div>
+            <div className="sub">
+              У тебя: {(u.ton || 0).toLocaleString('ru-RU')} TON · {(u.usdt || 0).toLocaleString('ru-RU')} USDT
+            </div>
+            <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+              <input
+                type="number"
+                inputMode="decimal"
+                value={usdtAmount}
+                onChange={(e) => setUsdtAmount(e.target.value)}
+                placeholder="Сколько USDT купить"
+                style={{ flex: 1, minWidth: 0, background: '#0f1115', color: 'var(--text)', border: '1px solid #2a2f3a', borderRadius: 10, padding: '9px 12px', fontSize: 16 }}
+              />
+              <button disabled={busy} onClick={buyUsdt}>Купить</button>
+            </div>
+            {Number(usdtAmount) > 0 && (() => {
+              const cost = Math.round(Number(usdtAmount) * Number(state.ton.usdtPrice) * 1e6) / 1e6;
+              const usdtFeePct = state.ton.feesEnabled ? Number(state.ton.usdtFee) : 0;
+              const fee = Math.round(cost * usdtFeePct * 100) / 10000;
               const total = Math.round((cost + fee) * 1e6) / 1e6;
               return <div className="sub">Стоимость: {cost} TON + комиссия {fee} TON = {total} TON</div>;
             })()}

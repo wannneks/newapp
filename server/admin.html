@@ -78,6 +78,8 @@
     <label>Максимум TON (за операцию)</label><input name="max" type="number" step="any" min="0.01" value="150">
     <label>Курс: 1 GRAM = сколько TON</label><input name="gramPrice" type="number" step="any" min="0.000001" value="1">
     <label>Комиссия за покупку GRAM, %</label><input name="gramFee" type="number" step="any" min="0" max="50" value="5">
+    <label>Цена 1 USDT в TON</label><input name="usdtPrice" type="number" step="any" min="0.000001" value="1">
+    <label>Комиссия за покупку USDT, %</label><input name="usdtFee" type="number" step="any" min="0" max="50" value="5">
     <label style="display:flex;align-items:center;gap:8px;margin:8px 0"><input type="checkbox" name="feesEnabled" style="width:auto;margin:0"> Комиссии включены</label>
     <button type="submit">Сохранить TON-настройки</button>
     <button type="button" id="feestoggle" onclick="toggleFees()" style="background:#b8860b">Выключить все комиссии</button>
@@ -237,6 +239,8 @@ async function showTonSettings() {
   f.elements.max.value = s.max;
   f.elements.gramPrice.value = s.gramPrice;
   f.elements.gramFee.value = s.gramFee;
+  f.elements.usdtPrice.value = s.usdtPrice;
+  f.elements.usdtFee.value = s.usdtFee;
   currentFeesEnabled = s.feesEnabled !== false;
   const box = f.elements.feesEnabled;
   if (box) box.checked = currentFeesEnabled;
@@ -256,6 +260,8 @@ async function saveTon(e) {
       max: Number(f.get('max')),
       gramPrice: Number(f.get('gramPrice')),
       gramFee: Number(f.get('gramFee')),
+      usdtPrice: Number(f.get('usdtPrice')),
+      usdtFee: Number(f.get('usdtFee')),
       feesEnabled: f.get('feesEnabled') === 'on',
     });
     await showTonSettings();
