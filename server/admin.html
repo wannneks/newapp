@@ -87,6 +87,23 @@
   <h2>Вывод TON (заявки)</h2>
   <div id="tonwithdrawals"></div>
 
+  <h2>Перевод баланса между игроками</h2>
+  <form id="transferform" onsubmit="doTransfer(event)">
+    <label>Откуда (Telegram ID)</label><input name="from" placeholder="Например: 5097379878" required>
+    <label>Куда (Telegram ID)</label><input name="to" placeholder="Например: 5500328211" required>
+    <label>Валюта</label>
+    <select name="currency">
+      <option value="stars">Звёзды (баланс)</option>
+      <option value="sparks">Искры</option>
+      <option value="ton">TON</option>
+      <option value="usdt">USDT</option>
+      <option value="gram">GRAM</option>
+    </select>
+    <label>Сумма</label><input name="amount" type="number" step="any" min="0" required>
+    <button type="submit">Перевести</button>
+  </form>
+  <div id="transferlist"></div>
+
   <h2>Текст «О боте» (внизу на Главной)</h2>
   <textarea id="abouttext" rows="6"></textarea>
   <button onclick="saveAbout()">Сохранить текст</button>
@@ -109,6 +126,7 @@ let subs = [];
 let courses = [];
 let orders = [];
 let offers = [];
+let transfers = [];
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 async function call(path, body) {
   const key = localStorage.getItem('adminKey') || '';
@@ -153,6 +171,7 @@ async function show() {
     await showOffers();
     await showTonSettings();
     await showTonWithdrawals();
+    await showTransfers();
   } catch (e) {
     if (e.message === 'Неверный пароль админки') {
       localStorage.removeItem('adminKey');
@@ -226,6 +245,42 @@ async function saveAbout() {
   }
 }
 let currentFeesEnabled = true;
+async function showTransfers() {
+  const d = await call('/api/admin/transfers');
+  transfers = d.transfers || [];
+  document.getElementById('transferlist').innerHTML = transfers.map((t) => `
+    <div class="card">
+      <b>${esc(String(t.currency).toUpperCase())} ${Number(t.amount).toLocaleString('ru-RU')}</b>
+      <span style="color:#99a"> · ${esc(t.from_username || t.from_name || '')} (${t.from_user}) → ${esc(t.to_username || t.to_name || '')} (${t.to_user})</span>
+      <div style="font-size:12px;color:#99a">${new Date(t.created_at).toLocaleString('ru-RU')}</div>
+    </div>`).join('') || '<p>Переводов пока нет.</p>';
+}
+async function doTransfer(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  try {
+    await call('/api/admin/transfer', {
+      from: Number(f.get('from')),
+      to: Number(f.get('to')),
+      currency: f.get('currency'),
+      amount: Number(f.get('amount')),
+    });
+    e.target.reset();
+    await showTransfers();
+    alert('Перевод выполнен ✅');
+  } catch (err) {
+    const map = {
+      not_enough: 'Недостаточно средств у отправителя',
+      user_not_found: 'Пользователь не найден',
+      same_user: 'Отправитель и получатель — один и тот же пользователь',
+      bad_amount: 'Некорректная сумма',
+      bad_currency: 'Неверная валюта',
+      bad_users: 'Некорректные ID пользователей',
+    };
+    alert('Ошибка: ' + (map[err.message] || err.message));
+  }
+}
+
 async function showTonSettings() {
   const d = await call('/api/admin/ton/settings');
   const s = d.settings || {};

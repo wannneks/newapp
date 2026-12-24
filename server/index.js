@@ -200,6 +200,14 @@ CREATE TABLE IF NOT EXISTS ton_withdrawals (
   created_at INTEGER NOT NULL,
   processed_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS admin_transfers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  from_user INTEGER NOT NULL,
+  to_user INTEGER NOT NULL,
+  currency TEXT NOT NULL,
+  amount REAL NOT NULL,
+  created_at INTEGER NOT NULL
+);
 `);
 
 const ABOUT_DEFAULT = 'CEO BROKER — мини-приложение, где привычки превращаются в капитал: выполняй ежедневные задания, держи серию, получай искры, следи за рынком и открывай доступ к закрытым вебинарам. Материалы носят образовательный характер и не являются инвестиционной рекомендацией.';
@@ -1799,6 +1807,49 @@ async function adminApi(req, res, url) {
 
   if (url.pathname === '/api/admin/ton/settings' && req.method === 'GET') {
     return json(res, 200, { settings: tonSettings() });
+  }
+  const transferCols = { stars: 'balance', sparks: 'sparks', ton: 'ton', usdt: 'usdt', gram: 'gram' };
+  if (url.pathname === '/api/admin/transfer' && req.method === 'POST') {
+    const b = await readBody(req);
+    const from = Number(b.from);
+    const to = Number(b.to);
+    const currency = String(b.currency || '');
+    const col = transferCols[currency];
+    const amount = Number(b.amount);
+    if (!col) return json(res, 400, { error: 'bad_currency' });
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from <= 0 || to <= 0) return json(res, 400, { error: 'bad_users' });
+    if (from === to) return json(res, 400, { error: 'same_user' });
+    if (!Number.isFinite(amount) || amount <= 0) return json(res, 400, { error: 'bad_amount' });
+    if ((currency === 'stars' || currency === 'sparks') && !Number.isInteger(amount)) {
+      return json(res, 400, { error: 'bad_amount' });
+    }
+    const sender = getUser(from);
+    const receiver = getUser(to);
+    if (!sender || !receiver) return json(res, 404, { error: 'user_not_found' });
+    if ((sender[col] || 0) + 1e-9 < amount) return json(res, 400, { error: 'not_enough' });
+    try {
+      db.exec('BEGIN');
+      db.prepare(`UPDATE users SET ${col} = ${col} - ? WHERE id=?`).run(amount, from);
+      db.prepare(`UPDATE users SET ${col} = ${col} + ? WHERE id=?`).run(amount, to);
+      db.prepare('INSERT INTO admin_transfers(from_user, to_user, currency, amount, created_at) VALUES (?,?,?,?,?)')
+        .run(from, to, currency, amount, Date.now());
+      db.exec('COMMIT');
+    } catch (e) {
+      try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+      console.warn('[transfer] failed:', e.message);
+      return json(res, 500, { error: 'server_error' });
+    }
+    return json(res, 200, { ok: true, transfer: { from, to, currency, amount } });
+  }
+  if (url.pathname === '/api/admin/transfers' && req.method === 'GET') {
+    return json(res, 200, {
+      transfers: db.prepare(`SELECT t.*, f.first_name AS from_name, f.username AS from_username,
+          u.first_name AS to_name, u.username AS to_username
+        FROM admin_transfers t
+        LEFT JOIN users f ON f.id = t.from_user
+        LEFT JOIN users u ON u.id = t.to_user
+        ORDER BY t.id DESC LIMIT 100`).all(),
+    });
   }
   if (url.pathname === '/api/admin/ton/fees' && req.method === 'POST') {
     const b = await readBody(req);
